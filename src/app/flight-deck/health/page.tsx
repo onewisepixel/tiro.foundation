@@ -95,11 +95,11 @@ export default async function HealthPage({ searchParams }: { searchParams: Promi
             <dd className="v fd-state">
               {recovery?.ok ? (
                 <Badge tone="done" glyph="✓">
-                  Verified: contact allowed
+                  Verified: the database matches the protective log
                 </Badge>
               ) : (
                 <Badge tone="blocked" glyph="■">
-                  Contact blocked: {recovery ? recovery.reason : "log unreachable"}
+                  Locked until recovery is verified
                 </Badge>
               )}
             </dd>
