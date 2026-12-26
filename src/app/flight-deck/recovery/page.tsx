@@ -29,7 +29,7 @@ export default async function RecoveryPage({ searchParams }: { searchParams: Pro
 
   return (
     <div className="max-w-3xl">
-      <PageTitle eyebrow="Flight Deck · recovery" title={reason ? "Paused until recovery is verified" : "Recovery verified"}>
+      <PageTitle eyebrow="Flight Deck · recovery" title={reason ? "Locked until recovery is verified" : "Recovery verified"}>
         Opt-outs, erasures, and operator changes are kept in a log outside the database. Until this database has been checked against that log, Flight Deck shows no records and
         contacts no one.
       </PageTitle>
@@ -38,7 +38,7 @@ export default async function RecoveryPage({ searchParams }: { searchParams: Pro
         <p className="fd-lock mb-4">
           {reason ? (
             <Badge tone="blocked" glyph="■">
-              Paused: {REASON[reason] ?? reason}
+              Locked: {REASON[reason] ?? reason}
             </Badge>
           ) : (
             <Badge tone="done" glyph="✓">

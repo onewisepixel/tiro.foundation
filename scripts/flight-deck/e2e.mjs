@@ -194,6 +194,22 @@ const noticeState = () =>
       glyph: n?.querySelector("[aria-hidden=true]")?.textContent.trim() ?? null, srPrefix: n?.querySelector(".sr-only")?.textContent ?? null, text: n?.textContent ?? "",
       lockTone: lock?.dataset.tone ?? null, lockText: lock?.textContent ?? "", canVerify: [...document.querySelectorAll("button")].some((b) => b.innerText.trim().toLowerCase().startsWith("verify and replay now")) }; })()`);
 
+// Health's recovery status and outbound state, each read from its own
+// section (decision 61). Labels are the badge words without the glyph.
+const healthState = () =>
+  evaluate(`(() => { const state = (title) => { const s = [...document.querySelectorAll("section")].find((x) => x.querySelector("h2")?.textContent.trim() === title);
+      const box = s?.querySelector(".fd-state"); const badge = box?.querySelector(".fd-badge"); const label = badge?.cloneNode(true); label?.querySelectorAll("[aria-hidden=true]").forEach((g) => g.remove());
+      return { tone: badge?.dataset.tone ?? null, label: label?.textContent.trim() ?? null, line: box?.textContent.trim() ?? "", buttons: [...(s?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim()) }; };
+    return { recovery: state("Recovery and the protective log"), outbound: state("Outbound activity") }; })()`);
+// The demo's own monitoring endpoint: the only place the outbound pause can
+// be read while recovery is locked, because Health then redirects.
+const monitorState = () => evaluate(`fetch("/flight-deck/internal/status", { cache: "no-store" }).then((r) => r.json()).then((s) => ({ outboundPaused: s.outboundPaused ?? null, recovery: s.recovery ?? null }))`);
+const VERIFIED = "Verified: the database matches the protective log";
+const recoveryVerified = (h) => h.recovery.tone === "done" && h.recovery.label === VERIFIED;
+const outboundPaused = (h) => h.outbound.tone === "blocked" && h.outbound.label === "Paused" && h.outbound.buttons.includes("Resume outbound activity");
+const outboundRunning = (h) => h.outbound.tone === "done" && h.outbound.label === "Running" && h.outbound.buttons.includes("Pause all outbound activity");
+const describeHealth = (h) => `recovery: ${h.recovery.label}; outbound: ${h.outbound.label}`;
+
 const started = Date.now();
 let prospectPath = "/flight-deck/relationships";
 try {
@@ -373,7 +389,9 @@ try {
   await go("/flight-deck/health");
   const recoveryText = await text();
   const headSeq = Number(/Database includes events up to\s*#(\d+)/.exec(recoveryText)?.[1] ?? 0);
-  check("Health shows the protective log, its head, and verified recovery", has(recoveryText, "Verified: contact allowed") && headSeq >= 1, `head #${headSeq}`);
+  check("Health shows the protective log, its head, and verified recovery", has(recoveryText, VERIFIED) && headSeq >= 1, `head #${headSeq}`);
+  const running = await healthState();
+  check("Health shows verified recovery and, separately, running outbound activity", recoveryVerified(running) && outboundRunning(running), describeHealth(running));
   await clickButton("Verify and replay now");
   await waitFor(`location.search.includes("notice=recovery-verified")`);
   check("a founder can verify the log against the database on demand", (await url()).startsWith("/flight-deck/recovery") && has(await text(), "Verified: the database matches the protective log"));
@@ -381,6 +399,17 @@ try {
   await axe("Recovery");
   await go("/flight-deck/health");
   await shot("health-recovery-desktop");
+
+  // ---------- Recovery and the outbound pause are separate (decision 61) ----------
+  // Outbound activity is paused here and stays paused through the failed
+  // and the successful recovery below; it is resumed after them.
+  await clickButton("Pause all outbound activity");
+  await waitFor(`location.search.includes("notice=paused")`);
+  await go("/flight-deck/health");
+  const paused = await healthState();
+  check("Health shows verified recovery and, separately, paused outbound activity", recoveryVerified(paused) && outboundPaused(paused), describeHealth(paused));
+  await shot("health-paused-desktop");
+  await axe("Health (outbound paused)");
 
   // ---------- A failed recovery is an error, not a confirmation (decision 60) ----------
   // The demo's own disposable log is moved aside, so verification cannot
@@ -410,6 +439,15 @@ try {
       check("after a failed recovery the lock is still shown, and a founder can verify again", failed.lockTone === "blocked" && failed.canVerify && !has(failed.lockText, "Verified"), failed.lockText.trim());
       await shot("recovery-failed-desktop");
       await axe("Recovery after a failed verification");
+      const lockTitle = await evaluate(`document.querySelector("h1")?.textContent.trim() ?? ""`);
+      const lockLabel = failed.lockText.replace(/^■/, "").trim();
+      check(
+        "a failed recovery says Locked and that contact stays blocked, never Paused",
+        lockTitle === "Locked until recovery is verified" && lockLabel.startsWith("Locked: ") && failed.text === "✕Error: Recovery did not complete. Contact stays blocked; see the recovery status below." && !/paused/i.test(lockTitle + lockLabel + failed.text),
+        lockTitle,
+      );
+      const duringFailure = await monitorState();
+      check("paused outbound activity is still paused after a failed recovery", duringFailure.outboundPaused === true && typeof duringFailure.recovery === "string" && duringFailure.recovery !== "verified", JSON.stringify(duringFailure));
     } finally {
       restoreLog();
     }
@@ -425,7 +463,27 @@ try {
     );
     await shot("recovery-reverified-desktop");
     await axe("Recovery after a successful verification");
+    check(
+      "the success notice says only what was verified, and grants no permission to contact anyone",
+      verified.text === "✓Recovery verified: the database matches the protective log. Verification does not resume paused outbound activity or authorize contact.",
+      verified.text,
+    );
+    const afterSuccess = await monitorState();
+    await go("/flight-deck/health");
+    const stillPaused = await healthState();
+    // The "since ... by ..." line is also unchanged (shown to the minute).
+    check(
+      "paused outbound activity is still paused after the successful retry",
+      afterSuccess.outboundPaused === true && afterSuccess.recovery === "verified" && recoveryVerified(stillPaused) && outboundPaused(stillPaused) && stillPaused.outbound.line === paused.outbound.line,
+      describeHealth(stillPaused),
+    );
   }
+  await go("/flight-deck/health");
+  await clickButton("Resume outbound activity");
+  await waitFor(`location.search.includes("notice=resumed")`);
+  await go("/flight-deck/health");
+  const resumed = await healthState();
+  check("after the founder resumes it, Health shows running outbound activity and, separately, verified recovery", recoveryVerified(resumed) && outboundRunning(resumed), describeHealth(resumed));
 
   // ---------- Adversarial, in the browser ----------
   // Edit after approval revokes it.
