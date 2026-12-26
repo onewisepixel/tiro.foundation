@@ -19,6 +19,19 @@
       "structural": [
         "src/components/flight-deck/ui.tsx"
       ]
+    },
+    {
+      "branch": "phase-4/r1-r3-recovery-language",
+      "decision": 61,
+      "reason": "R1 and R3: state only what recovery verification establishes, and say Locked for the recovery lock and Paused only for the outbound pause; text only, preserving all conditions, actions and authorization behavior",
+      "paths": [
+        "src/lib/flightDeck/messages.ts",
+        "scripts/flight-deck/e2e.mjs"
+      ],
+      "structural": [
+        "src/app/flight-deck/health/page.tsx",
+        "src/app/flight-deck/recovery/page.tsx"
+      ]
     }
   ]
 }
