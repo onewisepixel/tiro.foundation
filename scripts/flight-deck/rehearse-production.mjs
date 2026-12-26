@@ -144,6 +144,19 @@ function request(method, pathname, { host = HOST, headers = {}, body } = {}) {
   });
 }
 
+// The Recovery page's Status section as served (decision 62): every paragraph
+// and control in document order, as "tag: text". Scripts are removed first,
+// because Next.js repeats page text in them, and so are React's comments.
+const withoutScripts = (html) => html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "").replace(/<!--[\s\S]*?-->/g, "");
+function statusFlow(html) {
+  const section = /<section\b[^>]*aria-labelledby="status-h"[^>]*>[\s\S]*?<\/section>/.exec(withoutScripts(html))?.[0] ?? "";
+  return [...section.matchAll(/<(p|a|button|input|select|textarea)\b([^>]*)>(?:([\s\S]*?)<\/\1>)?/g)]
+    .filter(([, tag, attributes]) => !(tag === "input" && /type="hidden"/.test(attributes)))
+    .map(([, tag, , inner]) => `${tag}: ${(inner ?? "").replace(/<[^>]*>/g, "").trim()}`);
+}
+const RESTORED_STATUS = "p: ■Locked: this database is a restored copy and has not yet been checked against the log";
+const SIGN_OUT_CONSEQUENCE = "If verification clears a recovery lock, everyone is signed out, you included, and signs in again.";
+
 let next = null;
 try {
   // Plain TCP without TLS is refused by the database itself.
@@ -274,6 +287,31 @@ try {
   check("a restored copy refuses a record export (503)", exp.status === 503 && !exp.body.includes("Rehearsal Person"));
   const rec = await request("GET", "/flight-deck/recovery", { headers: asFounder });
   check("the recovery page shows the status and no record", rec.status === 200 && rec.body.includes("restored copy") && !/Rehearsal Person|person@rehearsal/.test(rec.body));
+  const recFlow = statusFlow(rec.body);
+  check(
+    "restored copy, founder: the status, the guidance, the sign-out consequence and the button, in that order and nothing else",
+    JSON.stringify(recFlow) ===
+      JSON.stringify([
+        RESTORED_STATUS,
+        "p: The scheduled worker can attempt this on its next run, if its schedule is on. You can attempt it now with “Verify and replay now”. Neither attempt is guaranteed to succeed.",
+        `p: ${SIGN_OUT_CONSEQUENCE}`,
+        "button: Verify and replay now",
+      ]),
+    recFlow.join(" | "),
+  );
+  check("restored copy, founder: the former unconditional sign-out sentence and the worker promise are gone", rec.status === 200 && !/When it succeeds|does this automatically/.test(rec.body));
+  const recOut = await request("GET", "/flight-deck/recovery");
+  const recOutFlow = statusFlow(recOut.body);
+  check(
+    "restored copy, no session: only the status, the signed-out guidance and the Sign in link; no button, consequence or record",
+    recOut.status === 200 &&
+      JSON.stringify(recOutFlow) === JSON.stringify([RESTORED_STATUS, "p: Sign in to see who can act on this lock. No records are shown here.", "a: Sign in"]) &&
+      /<a\b[^>]*href="\/flight-deck\/sign-in"[^>]*>Sign in<\/a>/.test(withoutScripts(recOut.body)) &&
+      !/Verify and replay now|everyone is signed out/.test(recOut.body) &&
+      !recOut.body.includes(minted.prospectId) &&
+      !/Rehearsal Person|person@rehearsal|Rehearsal Founder/.test(recOut.body),
+    recOutFlow.join(" | "),
+  );
   const status4 = JSON.parse((await request("GET", "/flight-deck/internal/status", { headers: { Authorization: `Bearer ${tokens.monitor}` } })).body);
   check("the monitor reports the restored copy without anyone telling it", status4.recovery === "restore-in-progress" && status4.ok === false, JSON.stringify(status4));
   const tick3 = JSON.parse((await request("POST", "/flight-deck/internal/worker?wait=1", { headers: { Authorization: `Bearer ${tokens.worker}` } })).body);
