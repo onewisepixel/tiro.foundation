@@ -210,6 +210,64 @@ const outboundPaused = (h) => h.outbound.tone === "blocked" && h.outbound.label 
 const outboundRunning = (h) => h.outbound.tone === "done" && h.outbound.label === "Running" && h.outbound.buttons.includes("Pause all outbound activity");
 const describeHealth = (h) => `recovery: ${h.recovery.label}; outbound: ${h.outbound.label}`;
 
+// Who can act on a recovery lock (decision 62): the Status section of the
+// Recovery page as rendered, every paragraph and control in DOM order, for
+// each role. The visitor (no session) comes first and the founder last, so
+// the run continues as the founder.
+const ROLES = ["visitor", "operator", "reviewer", "founder"];
+const SIGNED_OUT_GUIDANCE = "Sign in to see who can act on this lock. No records are shown here.";
+const LOCKED = {
+  "journal-mismatch": {
+    status: "■Locked: the database's latest protective decision does not match the log. Check that this copy points at the right log, then verify",
+    founder: "This demo has no scheduled worker. Once this copy points at the right log, you can attempt verification with “Verify and replay now”.",
+    other: "This demo has no scheduled worker. Once this copy points at the right log, only a founder can attempt verification.",
+  },
+  "journal-integrity": {
+    status: "■Locked: the protective log failed its integrity check. A founder must investigate before recovery can run (operations.md §6)",
+    founder: "Investigate the protective log before attempting recovery (operations.md §6). “Verify and replay now” does not replace that investigation, and it can fail again.",
+    other: "Only a founder can investigate this and then attempt recovery.",
+  },
+};
+const recoveryView = () =>
+  evaluate(`(() => { const s = [...document.querySelectorAll("section")].find((x) => x.querySelector("h2")?.textContent.trim() === "Status");
+    const page = document.body.cloneNode(true); page.querySelectorAll("script, style, template").forEach((x) => x.remove());
+    return { role: document.querySelector(".fd-role")?.textContent.trim() ?? "visitor", section: s?.textContent ?? "", html: page.innerHTML,
+      flow: [...(s?.querySelectorAll("p, a, button, input:not([type=hidden]), select, textarea") ?? [])].map((el) => el.tagName.toLowerCase() + ": " + el.textContent.trim()) }; })()`);
+// No seeded or submitted person, address or record link anywhere on the page.
+const showsRecord = (v) => /Synthetic (Prospect|Visitor)|@example\.invalid|\/(relationships|outreach|content|campaigns|cases)\/[a-z]+_/i.test(v.html);
+// Beyond "This demo has no scheduled worker.", the section never mentions a
+// worker, and it never says that anyone is signed out.
+const promisesNothing = (v) => !/worker|automatically|signed out|signs in again/i.test(v.section.replace("This demo has no scheduled worker.", ""));
+async function becomeRole(role) {
+  if (role === "visitor") {
+    await go("/flight-deck/recovery");
+    await clickButton("Sign out");
+    await waitFor(`location.pathname === "/flight-deck/sign-in" && !document.querySelector(".fd-role")`);
+    return;
+  }
+  await go("/flight-deck/sign-in");
+  await clickButton(`Continue as ${role}`);
+  await waitFor(`location.pathname !== "/flight-deck/sign-in" && document.querySelector(".fd-role")?.textContent.trim() === ${js(role)}`);
+}
+// Exact text, order and controls: nothing else may be in the section.
+async function checkRecoveryRoles(state, expected, { scan = false } = {}) {
+  for (const role of ROLES) {
+    await becomeRole(role);
+    await go("/flight-deck/recovery");
+    const view = await recoveryView();
+    check(`Recovery, ${state}, ${role}: exact status, guidance and controls, in order, and no record`, view.role === role && JSON.stringify(view.flow) === JSON.stringify(expected(role)) && promisesNothing(view) && !showsRecord(view), view.flow.slice(1).join(" | "));
+    if (scan && role !== "founder") {
+      await axe(`Recovery, ${state}, ${role}`);
+    }
+  }
+}
+const lockedFlow = (reason) => (role) => [
+  `p: ${LOCKED[reason].status}`,
+  `p: ${role === "visitor" ? SIGNED_OUT_GUIDANCE : role === "founder" ? LOCKED[reason].founder : LOCKED[reason].other}`,
+  ...(role === "founder" ? ["button: Verify and replay now"] : role === "visitor" ? ["a: Sign in"] : []),
+];
+const verifiedFlow = (role) => [`p: ✓${VERIFIED}`, role === "visitor" ? "a: Sign in" : "a: Go to the console"];
+
 const started = Date.now();
 let prospectPath = "/flight-deck/relationships";
 try {
@@ -448,10 +506,15 @@ try {
       );
       const duringFailure = await monitorState();
       check("paused outbound activity is still paused after a failed recovery", duringFailure.outboundPaused === true && typeof duringFailure.recovery === "string" && duringFailure.recovery !== "verified", JSON.stringify(duringFailure));
+      // Rendered with the log missing: the page reports journal-mismatch.
+      await checkRecoveryRoles("locked (journal-mismatch)", lockedFlow("journal-mismatch"), { scan: true });
     } finally {
       restoreLog();
     }
     check("the disposable log is back in place", fs.existsSync(headFile));
+    // With the log back, the lock stored by the failed attempt shows:
+    // journal-integrity. The founder then retries, below.
+    await checkRecoveryRoles("locked (journal-integrity)", lockedFlow("journal-integrity"));
     await go("/flight-deck/recovery");
     await clickButton("Verify and replay now");
     await waitFor(`location.search.includes("notice=recovery-verified")`);
@@ -477,6 +540,8 @@ try {
       afterSuccess.outboundPaused === true && afterSuccess.recovery === "verified" && recoveryVerified(stillPaused) && outboundPaused(stillPaused) && stillPaused.outbound.line === paused.outbound.line,
       describeHealth(stillPaused),
     );
+    // Verified: no guidance and no consequence, for anyone.
+    await checkRecoveryRoles("verified", verifiedFlow);
   }
   await go("/flight-deck/health");
   await clickButton("Resume outbound activity");
