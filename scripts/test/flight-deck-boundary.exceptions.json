@@ -32,6 +32,18 @@
         "src/app/flight-deck/health/page.tsx",
         "src/app/flight-deck/recovery/page.tsx"
       ]
+    },
+    {
+      "branch": "phase-4/r4-r5-recovery-guidance",
+      "decision": 62,
+      "reason": "R4 and R5: on the locked Recovery page, say who can attempt to resolve the lock and what must be fixed first, and state the sign-out consequence before the button only where an identity store exists; conditional text and its order only, preserving all controls, conditions that show them, actions and authorization behavior",
+      "paths": [
+        "scripts/flight-deck/e2e.mjs",
+        "scripts/flight-deck/rehearse-production.mjs"
+      ],
+      "structural": [
+        "src/app/flight-deck/recovery/page.tsx"
+      ]
     }
   ]
 }

@@ -378,3 +378,126 @@ The `recovery-verified` notice must not imply that a lock existed or that contac
 - Nothing is reported as a real screen-reader test or as staging acceptance.
 
 **The exception.** It names the one branch, two protected paths and two structural files, with no wildcards, and leaves the existing exceptions unchanged. The checker reads exceptions from the merge base, so it has no effect until it is on `main`. For a file in `structural`, the checker permits every structural difference, so reviewers must confirm that both pages differ from their merge base only in the approved text.
+
+## 2026-12-26 — Milestone 3.0 Phase 4: R1 and R3 accepted and merged (decision 61)
+
+**Record.** The founder accepted PR #38 (R1 and R3, decision 61) at its exact head `cad8061937f9e58c9d6f36d46ac4f1ac5bc35ae3` and separately approved its merge on December 26, 2026 (Houston time). The 2026-12-25 entry above is kept as written; this record states the outcome.
+
+- **Merge:** merge commit `0c94c06cb7559dba66f33b964a2182f977062104`.
+- **CI after the merge:** run 51918804864; both jobs passed.
+- **Deployment:** the TIRO team's deployment `dpl_2Hhht9h6hE36V4RmaR3oWSxcfi9Y`, built from that exact `main` commit, is READY at `www.tiro.foundation`.
+- **Independent review (Calaf):**
+  - browser E2E: 68 of 68 passed on the file store, and 68 of 68 on PostgreSQL;
+  - axe: 15 scans on each store, none with a severe violation;
+  - census: 75 screens on each store, compared by name, all identical to the baseline;
+  - boundary and census self-tests: 132 of 132 passed;
+  - unit tests: 560 of 564 passed on Windows. The four failures are the `managedLoginScript` tests, and the same four fail on the base. Linux CI is green;
+  - matched before and after captures were recorded, and the disposable protective log was restored safely.
+
+**Not claimed.** This record does not establish staging acceptance, a human screen-reader pass, acceptance of Flight Deck in production, or Gate G4. Each stays open.
+
+## 2026-12-26 — Milestone 3.0 Phase 4: who can act on a recovery lock, and its consequence before the button (R4 and R5), proposed
+
+**Verdict. Proposed; pending founder acceptance.** The founder approved preparing this draft on December 26, 2026 (Houston time), and nothing more. Nothing is implemented. **Three separate steps come first:** the founder accepts this exact text; it is merged into `main`; the implementation is then authorized separately. The findings are in the Gate G4 preflight (`docs/design/phase-4/pr-4-7/g4-preflight.md` §3.2, §3.5). Where its proposed wording differs from this entry, this entry's wording is the one proposed.
+
+| # | Decision | Status | Rationale | Conditions and open questions |
+| --- | --- | --- | --- | --- |
+| 62 | **On the locked Recovery page, say who can attempt to resolve the lock and what must be fixed first (R4). State the sign-out consequence before the button, and only where it applies (R5).** The proposed wording, scope and acceptance criteria follow this table. Implementation only on the branch `phase-4/r4-r5-recovery-guidance`, under the exception for decision 62 in `scripts/test/flight-deck-boundary.exceptions.json` | **Proposed: pending founder acceptance** | The page promises that a scheduled worker replays or checks automatically. The local demo has no scheduled worker, and staging's schedules are off by decision. The page never tells other roles who can act. The founder reads "everyone is signed out" only after the button. In the local demo it is untrue, and elsewhere it is true only when verification clears a recovery lock | R4 and R5 only. Does not authorize R6 to R12 or any other finding, staging, deployment, Gate G4 or live records. The implementation PR is separate, and its merge requires the founder's review of its exact head |
+
+**What the code does (read at `0c94c06`)**
+
+- The worker (`worker.ts`) attempts recovery for two reasons only: `journal-ahead` and `restore-in-progress`. An attempt can fail. It never attempts `journal-mismatch`, `journal-integrity` or `sink-unavailable`.
+- Only a founder can use "Verify and replay now" (`reconcileAction`).
+- `sink-unavailable` is not stored as a lock. Recovery is checked on every page load, so once the log can be reached the page shows whatever state is then true, which may be verified.
+- A successful verification does not always end sessions. `reconcile()` (`recovery.ts`, `wasLocked`) ends every session only if both are true when it runs: an identity store exists (`rt.identity`; the local demo has none), and the database was locked. Locked there means that a recovery lock is stored, or that the log's restore fence is ahead of the database's.
+
+**Proposed wording (decision 62)**
+
+*1. Status reasons.* The "Locked: " prefix stays. Two reasons lose their final sentence about the scheduled worker; the other three are unchanged, including the `journal-integrity` requirement that a founder investigate before recovery can run.
+
+| Reason | Proposed text after "Locked: " |
+| --- | --- |
+| `journal-ahead` | "the database is missing protective decisions the log holds (after a restore, or an interrupted write)" |
+| `restore-in-progress` | "this database is a restored copy and has not yet been checked against the log" |
+
+*2. Guidance.* One new paragraph after the status and before any control, only while locked. "Production" means `rt.mode` is `production`, which includes staging.
+
+| Reason | Runtime | Founder | Signed in, any other role |
+| --- | --- | --- | --- |
+| `journal-ahead`, `restore-in-progress` | Local demo | "This demo has no scheduled worker. You can attempt verification now with “Verify and replay now”." | "This demo has no scheduled worker. Only a founder can attempt verification." |
+| `journal-ahead`, `restore-in-progress` | Production | "The scheduled worker can attempt this on its next run, if its schedule is on. You can attempt it now with “Verify and replay now”. Neither attempt is guaranteed to succeed." | "Only a founder, or the scheduled worker if its schedule is on, can attempt this. Neither attempt is guaranteed to succeed." |
+| `journal-mismatch` | Both | "Once this copy points at the right log, you can attempt verification with “Verify and replay now”." | "Once this copy points at the right log, only a founder can attempt verification." |
+| `sink-unavailable` | Both | "When the log can be reached again, reload this page. If it is still locked, you can attempt verification with “Verify and replay now”." | "When the log can be reached again, reload this page. If it is still locked, only a founder can attempt verification from this page." |
+| `journal-integrity` | Both | "Investigate the protective log before attempting recovery (operations.md §6). “Verify and replay now” does not replace that investigation, and it can fail again." | "Only a founder can investigate this and then attempt recovery." |
+
+- In the local demo, the `journal-mismatch` and `sink-unavailable` guidance also begins with "This demo has no scheduled worker."
+- **Not signed in,** any reason and runtime: "Sign in to see who can act on this lock. No records are shown here." The only control is the existing "Sign in" link.
+- A reason code the page does not know gets no guidance.
+
+*3. Consequence.* "If verification clears a recovery lock, everyone is signed out, you included, and signs in again." This replaces "When it succeeds, …", which is not always true. "A recovery lock" means a stored lock, or a restore fence that is ahead, at the moment of reconciliation, not what the page showed when it loaded: a page left open may describe a lock that is already cleared. The sentence moves to directly before the button and appears only when the founder's button is shown and `rt.identity` exists. In the local demo it is omitted. When Recovery is verified, or no button is shown, there is no consequence text.
+
+**Scope (decision 62): exactly four implementation files**
+
+| File | Boundary | Change |
+| --- | --- | --- |
+| `src/app/flight-deck/recovery/page.tsx` | Mixed; exception `structural` | The wording, its conditions and its order, as above |
+| `scripts/flight-deck/e2e.mjs` | Protected; exception `paths` | The E2E checks below |
+| `scripts/flight-deck/rehearse-production.mjs` | Protected; exception `paths` | Added assertions on the production wording and its order |
+| `docs/flight-deck/manual-tests.md` | Not protected; no exception needed | Task 6 and §3.2 step 7 |
+
+**The implementation must not modify:**
+- which controls appear, for whom, and when. This includes the founder's button, which stays as it is for `journal-integrity`; no new capability is added;
+- the R1 and R3 wording (decision 61) or the R2 failure notices (decision 60), including `messages.ts`;
+- `reconcileAction`, the recovery engine, the runtime, identity, session revocation, the worker, the outbound pause, consent, access or authorization;
+- shared components (`ui.tsx`, `client.tsx`), Health or any other page;
+- the rehearsal's results file, its output path or its captures (R12);
+- deployment, staging, public forms, real data, dependencies or settings.
+
+**Acceptance criteria for the R4/R5 PR**
+
+*E2E, on both stores, local demo:*
+- The existing 68 checks are kept and none is weakened.
+- A founder's failed recovery and then a successful retry still work, with the existing alert and status roles.
+- While locked, the founder sees the guidance for the reason shown. The Status section never says that a worker will act or that anyone is signed out.
+- While locked, a signed-in non-founder and a visitor who is not signed in each see their own guidance, no "Verify and replay now" button and no records.
+- When verified, there is no guidance and no consequence.
+- The only disposable file moved is still the demo's own protective log, and it is restored even on failure.
+
+*Synthetic production rehearsal (`npm run rehearse:flight-deck`):*
+- Every existing check is kept and none is weakened. It uses only its local mocks and its throwaway database: no live credentials, and no service outside the machine.
+- For the restored copy (`restore-in-progress`), the founder's page as actually rendered shows, in this order: the status, the production guidance, the exact sign-out consequence above, the button. The former "When it succeeds, …" sentence is absent. `<script>` content is removed before the order is compared, because Next.js repeats page text there.
+- The same page, requested without a session, shows only the signed-out guidance and "Sign in": no button, consequence or record.
+- Other roles and reasons may be rendered from synthetic rows in the throwaway database. Any lock state changed for this is put back before the existing worker checks run.
+- The run overwrites `docs/flight-deck/screens/production-rehearsal.json`, which is protected evidence. It must therefore either run in an isolated temporary copy of the repository, or first verify that this file is clean and afterwards restore that file only, from the exact baseline commit. No other tracked evidence is edited or restored. The generated file is not committed; the results go in the PR.
+
+*Limits to state in the PR:*
+- The local E2E reaches `journal-mismatch` and `journal-integrity`, not every reason.
+- Each role, runtime and reason combination is listed as **rendered** (E2E or rehearsal) or **source review only**. None is described as tested if it was only read.
+- The rehearsal is not staging, and its session does not come from a real Cognito sign-in.
+
+*`docs/flight-deck/manual-tests.md`:*
+- Task 6 and §3.2 step 7 also ask whether the tester can tell who can act on a lock, what must be fixed first, and, where the consequence is shown, whether they understood before pressing the button that everyone is signed out if verification clears a recovery lock. A successful verification that clears no lock signs no one out, and is not recorded as a failure.
+- The four distinctions from decision 61 and the lift-confirmation criteria (R9) are kept.
+- No human test is marked as performed.
+
+*Verification, at the exact head SHA:*
+- The scope diff shows the four files and no others.
+- Boundary enforcement passes, and the boundary and census self-tests pass (132 of 132).
+- The census matches the baseline exactly on both stores. It is taken on a warm server, so that server actions are compared by name from the build's manifest and not as placeholders.
+- E2E passes on both stores, with at least 68 checks each.
+- The required checks pass on Linux. Any Windows unit-test failure is explained against the base.
+- axe passes, including the locked states, and matched before and after captures are recorded on both stores.
+- Nothing is reported as a real screen-reader test, a completed manual task or staging acceptance.
+
+**The exception, and what reviewers must prove.** It names the one branch, two protected paths and one structural file, with no wildcards, and leaves the existing exceptions unchanged. The checker reads exceptions from the merge base, so it has no effect until it is on `main`. For a file in `structural`, the checker suppresses **every** finding, including a changed permission check or action. The reviewers must therefore compare `recovery/page.tsx` with its merge base and confirm that:
+- the only differences are the two shortened reasons, the guidance and the conditions that select it, the consequence's exact wording, its position and its `rt.identity` condition, and presentation (`className`, comments and formatting);
+- those conditions use only values the page already has: `rt.mode`, `rt.identity`, `actor` and the lock reason;
+- the imports, data reads, runtime guard, form, action binding, return token, button, both links and the conditions that show them are byte-identical, apart from presentation.
+
+**Known limits, left unchanged**
+- The page shows the state from when it loaded. If the lock has been cleared since, or the log was unreachable and is back with no lock stored and no restore fence ahead, verification can succeed without signing anyone out. The consequence stays true because it is conditional, but the page cannot say in advance which will happen.
+- After a failed attempt with the log missing, the page can show `journal-mismatch` while the stored lock is `journal-integrity`. It shows `journal-integrity` once the log is back.
+- The lock alert in `worker.ts` says "The worker retries automatically" for every reason except `journal-integrity`. That overstates it in the same way, but the file is protected and outside this decision.
+- Health's own "Verify and replay now" button is unchanged.
+
+R9, R10, R12 and every other finding stay separate. Gate G4 stays closed.
