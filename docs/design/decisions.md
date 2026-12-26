@@ -296,3 +296,85 @@ This entry pairs with one exceptions-file entry for the implementation branch, p
 | # | Decision | Status | Rationale | Conditions and open questions |
 | --- | --- | --- | --- | --- |
 | 60 | **Correct misleading failure notices in Flight Deck (R2).** Exactly two notice codes, `recovery-incomplete` and `deactivate-not-durable`, render through the **existing** error-alert presentation: `role="alert"`, ✕ and a screen-reader "Error:" prefix. Their text and redirect behaviour are unchanged. The deactivation message still distinguishes the sessions that were revoked from the deactivation that was not applied. Implementation only on the branch `phase-4/r2-failure-notices`, under the exception for decision 60 in `scripts/test/flight-deck-boundary.exceptions.json`: protected paths `src/lib/flightDeck/messages.ts`, `src/lib/flightDeck/flightDeck.test.ts` and `scripts/flight-deck/e2e.mjs`; structural changes in `src/components/flight-deck/ui.tsx` | **Proposed: pending founder acceptance** | The words already say the outcome failed, but the form and the announcement say it succeeded. A founder could believe contact is safe after a failed recovery, or that an operator is deactivated when they are not. Manual task 6 would be judged against a success signal for a failure. Classifying the two codes and reusing the existing alert branch corrects both without touching any action, condition or check | **The implementation must not modify:**<br>• `reconcileAction`, `operatorAction` or `act()`;<br>• the recovery engine or the identity store;<br>• permissions, authorization, runtime conditions or security headers;<br>• successful notices;<br>• staging, credentials or deployment behaviour.<br><br>**Acceptance criteria for the R2 PR:**<br>• `NOTICE_FAILURE` contains exactly the two approved codes.<br>• An `error` parameter keeps precedence over a `notice` parameter.<br>• Both failure notices render with `role="alert"`, the failure glyph and the accessible "Error:" prefix.<br>• Success notices keep their current appearance and announcement.<br>• Error rendering uses one shared alert branch, so the boundary self-tests' anchors stay unique.<br>• Unit and server-render tests cover both failure codes and a successful recovery.<br>• E2E shows an unsuccessful recovery and then a successful one, on disposable synthetic data. It may temporarily move **the local demo's disposable protective log only**, and must restore it even on failure. No staging, real data or persistent operational log may be touched.<br>• The census stays identical to the baseline, and E2E passes on both stores.<br>• Required CI, the accessibility checks and matched before/after captures pass.<br>• No existing test assertion is weakened.<br><br>**Required safeguard for `ui.tsx` (founder-accepted):** for a file in `structural`, the checker skips **every** structural finding, including its required-text check of the `SyntheticBanner` strings, which live in `ui.tsx`. The R2 implementation must therefore demonstrate:<br>• `ui.tsx` is **byte-identical to its merge-base version** apart from the approved changes: the `messages` import (adding `NOTICE_FAILURE`) and the `Notice` function;<br>• both `SyntheticBanner` strings are unchanged.<br><br>The reviewers verify both before acceptance.<br><br>R1 (recovery wording) and R3 (pause and lock vocabulary) are separate corrections. Does not authorize them, any other R-finding, staging, deployment or live records |
+
+## 2026-12-25 — Milestone 3.0 Phase 4: R2 accepted and merged (decision 60)
+
+**Record.** The founder accepted PR #36 (R2, decision 60) at its exact head `6c1d93ff036c6ea604248f8912eeceb52bd4dcb9` and separately authorized its merge on December 25, 2026 (Houston time). The 2026-11-12 entry above is kept as written, including its "proposed" status; this record states the outcome.
+
+- **Merge:** merge commit `013aed9edb9c761d2cd4ae8465d0bc2bf66a833c`.
+- **CI after the merge:** run 51897924862; both jobs passed.
+- **Deployment:** the TIRO team's deployment is READY and assigned to `www.tiro.foundation`.
+- **Independent review (Calaf), at the exact head:**
+  - boundary self-tests: 132 of 132 passed;
+  - browser E2E: 60 of 60 passed on the file store, and 60 of 60 on PostgreSQL;
+  - unit tests: 560 of 564 passed. The four failures are the `managedLoginScript` tests on Windows, and the same four fail on the base;
+  - restore-state checks: all six passed.
+
+**Not claimed.** This record does not establish staging acceptance, Gate G4, access to Flight Deck in production, a manual assistive-technology pass, or verification of a real operator deactivation. Each stays open.
+
+## 2026-12-25 — Milestone 3.0 Phase 4: recovery wording and lock vocabulary in Flight Deck (R1 and R3)
+
+**Verdict.** The founder approved decision 61 on December 25, 2026 (Houston time), limited to the R1 and R3 wording below and one governance exception. Nothing is implemented by this entry. **Implementation may start only after this governance change is reviewed, approved and merged into `main`, and is then authorized separately.** The findings and the procedure are in the Gate G4 preflight (`docs/design/phase-4/pr-4-7/g4-preflight.md` §3.2, §3.5 and §4.2). Where its proposed wording differs from this entry, this entry's wording is the approved one.
+
+| # | Decision | Status | Rationale | Conditions and open questions |
+| --- | --- | --- | --- | --- |
+| 61 | **Say what recovery verification establishes, and only that (R1). Keep "Paused" for the outbound pause, and use "Locked" for the recovery lock (R3).** The approved wording, scope and acceptance criteria follow this table. Implementation only on the branch `phase-4/r1-r3-recovery-language`, under the exception for decision 61 in `scripts/test/flight-deck-boundary.exceptions.json` | **Approved, limited** | "Verified: contact allowed" and "Contact may resume" read as permission to contact people, even while outbound activity is paused. Verification establishes only that the database matches the protective log. "Paused" names both the founder's outbound switch and the recovery lock, which are separate states with separate remedies | R1 and R3 only. Does not authorize R4, R5, R6, R10 or any other finding, staging, deployment, Gate G4 or live records. The implementation PR is separate, and its merge requires the founder's review of its exact head |
+
+**Approved wording (decision 61)**
+
+| Where | Approved text |
+| --- | --- |
+| Health, recovery status, verified | "Verified: the database matches the protective log" (the same badge wording as Recovery, without a final period) |
+| Health, recovery status, not verified | "Locked until recovery is verified", instead of a raw reason code |
+| `recovery-verified` notice | "Recovery verified: the database matches the protective log. Verification does not resume paused outbound activity or authorize contact." |
+| `recovery-incomplete` notice | "Recovery did not complete. Contact stays blocked; see the recovery status below." |
+| `recovery-unverified` error | "Locked: this database has not yet been checked against the protective log. Nothing was shown, sent, or recorded." |
+| `protective-log-unavailable` error | "The protective log could not be written, so nothing was changed. Contact is blocked until the log is reachable again." |
+| Recovery, title while not verified | "Locked until recovery is verified" |
+| Recovery, status while not verified | "Locked: …" for every reason, with each reason's explanation unchanged |
+
+The `recovery-verified` notice must not imply that a lock existed or that contact is permitted. "Paused" stays wherever it describes an actual outbound pause, including the worker's status.
+
+**Scope (decision 61): exactly five implementation files**
+
+| File | Boundary | Change |
+| --- | --- | --- |
+| `src/lib/flightDeck/messages.ts` | Protected; exception `paths` | The four messages above |
+| `scripts/flight-deck/e2e.mjs` | Protected; exception `paths` | The E2E checks below |
+| `src/app/flight-deck/health/page.tsx` | Mixed; exception `structural` | The recovery status text |
+| `src/app/flight-deck/recovery/page.tsx` | Mixed; exception `structural` | The title and the status prefix |
+| `docs/flight-deck/manual-tests.md` | Not protected; no exception needed | Task 6 and §3.2 step 7 |
+
+**The implementation must not modify:**
+- on Health: the existing conditions, roles, glyphs, tones and actions, or the integration and outbound sections;
+- on Recovery: the reason explanations, the verified badge, the controls, the messages that depend on the runtime, or the sign-out consequence (R5, a separate correction);
+- R2's alert markup, or which notices are classified as failures;
+- any other message, path or behaviour;
+- server actions, access or authorization, the recovery engine, the runtime, identity, providers, the worker or security headers;
+- deployment, staging, public forms, real data, dependencies or settings.
+
+**Acceptance criteria for the R1/R3 PR**
+
+*E2E, on both stores:*
+- The existing 60 checks are kept and none is weakened. The check that quotes "Verified: contact allowed" is updated to the approved text.
+- A failed recovery, and then a successful retry, still work. The failure keeps `role="alert"` and the success keeps `role="status"`.
+- Outbound activity that was paused stays paused through a failed and then a successful recovery.
+- Health shows the recovery status and the outbound status independently, with outbound paused and with it running.
+- The success notice grants no permission to contact anyone.
+- The disposable protective log is restored, even on failure.
+
+*`docs/flight-deck/manual-tests.md`:*
+- Task 6 and §3.2 step 7 distinguish four things: the recovery result; the outbound state; the accessible announcement and the retry; and consent or contact authorization, which is separate.
+- The lift-confirmation criteria are kept.
+- No human test is marked as performed.
+
+*Verification, at the exact head SHA:*
+- The scope diff shows the five files and no others.
+- Boundary enforcement and its self-tests pass.
+- The census is unchanged from the baseline on both stores.
+- E2E passes on both stores, with at least 60 checks each.
+- The required checks pass on Linux. Any Windows unit-test failure is explained against the base.
+- axe passes, and matched before and after captures are recorded on both stores.
+- Nothing is reported as a real screen-reader test or as staging acceptance.
+
+**The exception.** It names the one branch, two protected paths and two structural files, with no wildcards, and leaves the existing exceptions unchanged. The checker reads exceptions from the merge base, so it has no effect until it is on `main`. For a file in `structural`, the checker permits every structural difference, so reviewers must confirm that both pages differ from their merge base only in the approved text.
