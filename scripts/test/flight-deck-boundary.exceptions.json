@@ -44,6 +44,17 @@
       "structural": [
         "src/app/flight-deck/recovery/page.tsx"
       ]
+    },
+    {
+      "branch": "phase-4/r12-rehearsal-capture",
+      "decision": 63,
+      "reason": "R12: an output override for the synthetic production rehearsal, and an opt-in capture of the production-only screens (Gates, sign-in, Health) from its throwaway environment; scripts only, preserving every existing rehearsal check and all application, authorization and evidence files",
+      "paths": [
+        "scripts/flight-deck/rehearse-production.mjs",
+        "scripts/flight-deck/rehearsal-capture.mjs",
+        "scripts/flight-deck/rehearsal-capture-fixtures.ts",
+        "scripts/test/flight-deck-rehearsal-capture.test.mjs"
+      ]
     }
   ]
 }

@@ -501,3 +501,179 @@ The `recovery-verified` notice must not imply that a lock existed or that contac
 - Health's own "Verify and replay now" button is unchanged.
 
 R9, R10, R12 and every other finding stay separate. Gate G4 stays closed.
+
+## 2026-12-26 — Milestone 3.0 Phase 4: R4 and R5 accepted and merged (decision 62)
+
+**Record.** The founder accepted PR #40 (R4 and R5, decision 62) at its exact head `8675ca2b29127622e8526490d7262d8a812b9fb2` and separately authorized its merge on December 26, 2026 (Houston time). It was merged at 03:46. The proposal above is kept as written, including its "proposed" status; this record states the outcome.
+
+- **Merge:** merge commit `586e3d9389d6c8e7b69011639dc2e31aa2a61cf1`. Its tree, `4a99266bf52cf8a09db492492a44c826793117a5`, is the tree that was tested.
+- **CI:** run 51929666275 on the PR (Linux) and run 51930207276 on `main` after the merge; both jobs passed in each.
+- **Deployment:** the TIRO team's production deployment `dpl_Dej5e8nhJUHtX5zzust4TR27EwP7`, built from that exact `main` commit, is READY.
+- **Verification of that tree:**
+  - browser E2E: 83 of 83 passed on the file store, and 83 of 83 on PostgreSQL;
+  - axe: 18 scans on each store, none with a serious or critical violation;
+  - census: 75 screens on each store, with server actions compared by name, identical to the R1/R3 head (see the print-view note below);
+  - boundary and census self-tests: 132 of 132 passed;
+  - build and type checks passed. Lint reported only its two existing warnings;
+  - unit tests: 560 of 564 passed on Windows. The four failures are the same `managedLoginScript` tests as before;
+  - matched before and after captures were reviewed;
+  - the disposable protective logs were restored safely, and the demo ports were closed.
+- **Synthetic production rehearsal, run locally:** 46 of 46 passed. This includes the restored copy as the founder sees it (the order of status, guidance, consequence and button) and as a visitor without a session sees it. The generated `production-rehearsal.json` was restored to its exact baseline.
+
+**The intermittent print-view 404 was seen again.** In the first file-store census, taken while a build was running, the relationship print view answered 404. Nothing else differed. After an isolated restart it answered 200. That cold run recorded placeholders for some server actions, so the census was repeated on the warm server under the same strict comparison, and it was identical. No check was relaxed. The symptom matches the preflight's §5. **Its cause is not established,** and the concurrent build is recorded as a circumstance, not as the cause.
+
+**Not claimed.** This record does not establish a real Cognito sign-in, staging acceptance, a completed manual task or Gate G4. Each stays open.
+
+## 2026-12-26 — Milestone 3.0 Phase 4: capture the production-only screens in the synthetic rehearsal (R12), proposed
+
+**Verdict. Proposed; pending founder acceptance.** The founder approved preparing this draft on December 26, 2026 at 04:52 (Houston time), and nothing more. Nothing is implemented. **Three separate steps come first:** the founder accepts this draft at its exact head; its merge into `main` is authorized; the implementation is then authorized separately. The finding and the options are in the Gate G4 preflight (`docs/design/phase-4/pr-4-7/g4-preflight.md` §3.4, §6). This entry proposes its option C.
+
+| # | Decision | Status | Rationale | Conditions and open questions |
+| --- | --- | --- | --- | --- |
+| 63 | **Let the synthetic production rehearsal write its results outside the repository, and, only when asked, capture the screens that exist only in production mode (R12, option C).** The output rules, capture matrix, safety limits and acceptance criteria follow this table. Implementation only on the branch `phase-4/r12-rehearsal-capture`, under the exception for decision 63 in `scripts/test/flight-deck-boundary.exceptions.json` | **Proposed: pending founder acceptance** | Gates, production sign-in and Health's Operators and Launch-gates sections answer 404 or are absent in the local demo, by design. Their findings (P9, R8) were made from source, so a change to them could not be compared before and after. The rehearsal already runs the production build on one machine with fictitious settings, and is the smallest reviewed place to capture them | R12 only. Does not authorize P9, R8, R9, R10 or any other finding, staging, real data, settings, deployment or Gate G4. The implementation PR is separate, and its merge requires the founder's review of its exact head |
+
+**What the code does (read at `586e3d9`)**
+
+- The rehearsal always overwrites `docs/flight-deck/screens/production-rehearsal.json`, which is protected evidence, and ignores any argument it is given.
+- `src/proxy.ts` serves Flight Deck only on the configured host. The session cookie is `__Host-` and Secure, and the rehearsal's server speaks plain HTTP on loopback.
+- The Gates page reads gate rows on every request. The console's shell and the worker route use a copy cached for up to 30 seconds (`gateRecords`, `runtime.ts`).
+- Verifying the restored copy ends every session, and an existing check proves it. After that, the founder session minted by `rehearse-approve-gate.ts` no longer works.
+- The privacy notice is a draft, so `approveGate` refuses every public-form approval, and the public form cannot open.
+
+**1. Output (decision 63)**
+
+| How it is run | Results file | Browser |
+| --- | --- | --- |
+| `npm run rehearse:flight-deck`, `REHEARSAL_OUT` not set | `docs/flight-deck/screens/production-rehearsal.json`, exactly as today | None |
+| `REHEARSAL_OUT=<directory>` | `<directory>/production-rehearsal.json`; nothing is written to the repository | None |
+| `REHEARSAL_OUT=<directory>` and the argument `--capture` | As above, with the images and `capture-manifest.json` | Yes |
+
+**Arguments and output are judged first,** before the build check, any temporary folder, database, server or browser, and before any code that can write a results file. A refusal exits with code 2, writes no results file, and leaves the protected file untouched:
+- `--capture` is the only way to ask for captures; no environment variable does. `--capture` without `REHEARSAL_OUT` is refused, and so is any other argument, so that a misspelled flag cannot run the default and overwrite protected evidence.
+- `REHEARSAL_OUT` set but empty is refused; it does not mean "not set".
+- It is an absolute path on a local drive, with no `..` segment. It names a directory that is empty, or that does not exist yet and whose parent does.
+- **Containment is judged on canonical paths.** The path must already be canonical: if the directory or any folder above it is a symbolic link, junction or other reparse point, or is given by a short name, it is refused. Letter case is ignored where the file system ignores it. The directory must be outside every checkout of this repository (`git worktree list`) and its Git directory. If Git or the file system cannot answer, the run is refused.
+
+**The checked directory must still be the one written to.** Creating a file exclusively only prevents overwriting. It still follows a link put in place of a parent folder, so it is not enough alone:
+- The script records the identity (volume and file ID) of the directory and of every folder above it, and holds the directory for the whole run so that it cannot be replaced unnoticed. On Windows an open file inside it blocks renaming it or its parents, for as long as that file is there. On Linux, files are written relative to the open directory.
+- Before relying on the hold, the script proves it on that volume, with a folder of its own inside the output directory, which it then removes. A platform or volume where it cannot be proved is refused.
+- For each file, it confirms the hold and every recorded identity, creates the file exclusively, and confirms that the open file is in the recorded directory. **Only then does it write any content,** through that open file. Any difference stops the run with a nonzero exit, and nothing more is written.
+- **With `REHEARSAL_OUT` set, no output file may be created outside the verified directory or in any checkout, not even an empty one.** This covers the results file, the images, the manifest, and the hold and proof files. The run's own temporary folder is separate, and is deleted at the end as today. Creating the file must itself be confined to the verified directory; the check after creation is an extra safeguard, not the confinement. A race that could leave even an empty file elsewhere is a failed design, not an accepted limit. If confinement needs platform facilities that are not available within this scope, work stops and returns to the founder. The rule is not relaxed.
+
+**2. Capture matrix (decision 63)**
+
+Twelve states, each in the dark and light themes at 1440 and 390 px: **48 images**, each one full-page capture.
+
+| State | What is in the throwaway database | What must be on the page |
+| --- | --- | --- |
+| `sign-in` | The console approved; no session | "Continue to sign in", and no test identity |
+| `gates-absent` | No console row | Console: "Not approved", with the form |
+| `gates-unsigned` | The unsigned row the rehearsal already writes, written again | "Not valid: recorded without a verified approval …" |
+| `gates-bad-signature` | The real approval with one character of its signature changed | "Not valid: its signature does not verify; it opens nothing" |
+| `gates-wrong-gate` | The real console approval copied to the public-form row | Public form: "Not valid: it is filed under the wrong gate"; the console stays approved |
+| `gates-approver-inactive` | The approver deactivated | "Not valid: its approver is no longer an active operator" |
+| `gates-approver-not-founder` | The approver's role changed to operator | "Not valid: its approver is no longer a founder" |
+| `gates-subject-mismatch` | The approver's provider subject changed | "Not valid: its approver's identity no longer matches" |
+| `gates-notice-changed` | A test record in the public-form row (see below) | Public form: "Not valid: the privacy notice has changed since it was approved" |
+| `gates-approved` | The approval made earlier in the run by `approveGate`, unaltered | "Approved by …", and "Fresh enough to approve" |
+| `gates-stale` | No console row; a session whose sign-in was more than 10 minutes ago | "Sign in again to approve …" and the "Sign in again, then approve" button |
+| `health` | The console approved | The Operators section with its controls, and the Launch gates section |
+
+- **All seven invalid reasons in `verifyGate` are included.** None needs a bypass, altered HTML or a change to the application.
+- **`gates-notice-changed` needs one synthetic record that no founder approved.** It cannot be valid, by construction: the helper fixes every field and accepts none from its caller; the gate is always the public form; and the notice version is a fixed text that no notice uses. The application's own `signGate` signs it with this run's throwaway secret, and the helper returns it only if the application's own `verifyGate` answers exactly `notice-changed`. The manifest labels it as a test record, never as an approval. `/pilot` must still say "Form not yet open" while the record exists.
+- **Signed-in states use a second fictitious founder,** because three states alter the approver's own row. Each state gets a new session, made by the same `createSession` call the rehearsal already uses. It is fresh in every state except `gates-stale`.
+
+**Before each image** the script confirms the response status (200), the exact path, the expected gate state in the right section, and that the navigation is shown only when the console gate is valid. After any change to the console row it waits out the 30-second cache, so the shell and the page describe the same state. An unexpected status, redirect or text fails that state, and no image is saved for it.
+
+**The manifest** records, for each image: the state, theme, viewport, HTTP status, the confirmed text, the file name and its SHA-256. For the run it records the exact commit, the build ID, the matrix, the refused requests, and whether the set is complete. Captures are refused if a tracked file differs from that commit. A missing or failed image marks the set incomplete, and the run exits nonzero.
+
+**3. Safety limits (decision 63)**
+
+*The browser and its requests:*
+- A new headless browser with its own temporary profile, separate from `flight-deck-browser.mjs`, whose local-demo guard is not changed. The script finds the debugging port in that profile, so it cannot attach to another browser, and closes only the browser it started.
+- Pages are opened at the fixed public origin `https://ops.rehearsal.invalid`. **The browser never connects to it.** Each request is paused (DevTools `Fetch`) and passed to a relay inside the rehearsal's own process. The relay asks the rehearsal's server at `127.0.0.1`, on this run's port, with that host name, and returns the actual status, headers and body, unaltered except for transfer encoding.
+- **A second, independent guard denies all network access by default.** Blocking name lookups is not enough: it does not stop a direct IP address, and DevTools interception does not see every kind of request. The guard is a proxy on loopback, in the rehearsal's own process, that refuses and counts every request and never opens a connection. It is running before the browser starts. The browser is started with it as the only route for all traffic, **including loopback, which browsers otherwise exempt**, with name lookups blocked, and with QUIC and direct WebRTC traffic off. It covers pages, workers, service workers, WebSockets and the browser's own background requests. The relay is the only way to an answer.
+- Service workers are bypassed. After the controls below, any new page, popup or worker that the script did not open is stopped before it runs, and fails the run.
+- After the controls below, a request that reaches the guard for the rehearsal's host, or for a loopback or private address, fails the run. The browser's own background requests are refused and listed by host in the manifest.
+- These are settings of this one browser process. **No operating-system, proxy, firewall, name-lookup, certificate or browser-policy setting is changed.** If a managed browser policy or anything else keeps the guard from being in force, the controls fail and the run stops.
+- The relay allows `GET` for the one page the current state needs, without a query string, and for `/_next/static/`. It refuses everything else. Next.js link prefetches to the same host are refused and counted. A request to any other host, with any other method, or to `/flight-deck/auth/`, `/flight-deck/export/` or `/flight-deck/internal/` fails the run, apart from the deliberate attempts made before the first capture.
+- The relay adds the session cookie to that one page request, in memory. The token never enters the browser, an argument, an environment variable, a file, a log or the manifest. A response that sets a cookie fails the run.
+- The script has no function to click, type or submit, and never follows the Cognito link. It sets only the theme preference and the viewport.
+- **Not permitted:** disabling web security or the sandbox, ignoring certificate errors, bypassing the page's Content-Security-Policy, exempting any address from the guard, setting browser-wide headers or cookies, or a host, port, URL or session supplied from outside. If the captures cannot be made within these limits, or the controls cannot prove the guard, work stops and returns to the founder. No limit is relaxed to continue.
+
+*Controls that prove the isolation, in every capture run, before any rehearsal page is opened or session created:*
+1. **Local first.** Test listeners on loopback, for HTTP, WebSocket and UDP, count what reaches them. The rehearsal's own process connects to each once, to show that it counts. With DevTools interception off, the browser then tries them by `127.0.0.1`, `localhost` and `[::1]` (where the machine has it): page navigation, `fetch`, WebSocket, a worker, and WebRTC for UDP. The listeners must count nothing more, and the guard must count each HTTP and WebSocket attempt.
+2. **Reserved addresses, only if step 1 passes.** The same attempts are made to documentation addresses (`192.0.2.0/24`, `2001:db8::/32`) and `.invalid` names. No real external address is ever used.
+3. **With interception on,** the attempts are repeated, together with a service-worker registration from a blank control page that the relay supplies and that is never captured. A form post to Gates, `/flight-deck/auth/login` and a private page are also tried. The relay or the guard must record each refusal, and the rehearsal's server must receive none of them.
+
+An attempt that fails without being recorded by the relay or the guard proves nothing, and counts as a failed control. For UDP, which the guard cannot see, the proof is that the listener counts nothing.
+
+*The database and the application:*
+- Rows may be changed only after `rehearsal-capture.mjs` confirms that the database is the one this run created: its data directory is inside this run's temporary folder, and its loopback address, port, name and TLS match. The S3 test server must be on loopback, and the Cognito settings must be the rehearsal's fixed fictitious ones. Any inherited `FLIGHT_DECK_*` variable that the rehearsal does not set itself is refused.
+- **Captures run at one point:** after the check that a scheduled call is accepted at once, and before the protective log is made unreachable. By then 44 of the 46 checks are recorded. Health needs the log, so captures cannot come after the last two.
+- The gate, operator and session rows are saved before the first change. They are restored after the last capture, and after any failure, and compared field by field. The protective head, the restore fence, the audit and worker-run counts and the objects in the test log must also be unchanged. The script then waits out the gate cache before the last two checks run. If the restoration cannot be confirmed, the run fails.
+- **The fixture helper does not trust its caller.** It takes no arguments, and accepts only three fixed requests over a private channel from the process that started it: a fresh session, a stale session, and the one test record. Before it loads any application code, and again before each request, it makes its own checks, and refuses if any fails:
+  - **the run:** a random marker made by this run is the same in the run's temporary folder, in the database (as a database comment, not an application row) and in the S3 test server. It also carries a fingerprint of the session secret the run generated, which must match the one the helper was given;
+  - **the database:** the running server itself reports that its data directory is that temporary folder; the address, port, name and TLS are the expected ones;
+  - **the identities:** the only operators are the two fictitious founders, by their exact `.invalid` addresses, and the only relationship is the rehearsal's test person;
+  - **the log:** the endpoint is `http` on loopback and is the marked S3 test server;
+  - **the settings:** Cognito and AWS values are the rehearsal's fixed fictitious ones. Any other `FLIGHT_DECK_*` or `AWS_*` value, including a role, is refused.
+- The helper can create sessions only for the second fictitious founder, and sign only the one test record. Started by itself, it exits with code 2 without loading application code or connecting to anything. The marker is removed with the other fixtures.
+- Rows are changed directly in the throwaway database, never through the operator or gate actions, so no protective event is written.
+- Each page's text and HTML, before its image is taken, and each results file and manifest, before it is written, is searched for every secret and token of the run. A match fails the run, and that image or file is not written.
+
+**Scope (decision 63): exactly four implementation files**
+
+| File | Boundary | Change |
+| --- | --- | --- |
+| `scripts/flight-deck/rehearse-production.mjs` | Protected; exception `paths` | `REHEARSAL_OUT`, `--capture`, and one call at the point above. The existing checks are not edited |
+| `scripts/flight-deck/rehearsal-capture.mjs` | New; protected; exception `paths` | The argument and output rules, the relay, the network guard and its controls, the browser, the matrix, the saved rows and the manifest. Run by itself, it does nothing |
+| `scripts/flight-deck/rehearsal-capture-fixtures.ts` | New; protected; exception `paths` | The two steps that need the application's own code: `createSession`, and `signGate` for the one test record, behind its own checks above. The alternative is a second copy of the signing code. It is separate from `rehearse-approve-gate.ts`, on which the 46 checks depend |
+| `scripts/test/flight-deck-rehearsal-capture.test.mjs` | New; protected; exception `paths` | The negative tests below |
+
+**The implementation must not modify:**
+- anything under `src/`, including Gates, sign-in, Health, authorization, sessions, cookies, the gate rule, security headers and `src/proxy.ts`;
+- `rehearse-approve-gate.ts`, `fake-s3.mjs`, `flight-deck-browser.mjs`, `flight-deck-capture.mjs`, the census or `e2e.mjs`;
+- the R1 and R3 (decision 61), R2 (decision 60) and R4 and R5 (decision 62) wording and behaviour;
+- `package.json`, workflows, dependencies, committed evidence, deployment, staging or settings.
+
+**Acceptance criteria for the R12 PR**
+
+*Negative tests, without a production build or live services:*
+- **Output:** each of these is refused, and nothing is written: an empty value; a relative path; a `..` segment; a directory that is not empty; a file; the repository, a folder inside it, a folder that contains it, another worktree and the Git directory; `docs/flight-deck/screens`; and a symbolic link or junction, as the directory or as a parent. While the directory is held, replacing it or its parent fails or is detected. If the hold is removed and a link is put in place of the directory or a parent, between any two steps of a write, no file, not even an empty one, is created outside the recorded directory or in any checkout, and no existing file changes. A single stray file fails this criterion. A volume that fails the hold's proof is refused.
+- **Arguments:** the actual script is started with an unknown argument, a misspelled `--capture`, `--capture` without `REHEARSAL_OUT`, and an empty `REHEARSAL_OUT`, in a disposable copy with and without the build marker the script looks for (`.next/BUILD_ID`). Each exits with code 2, creates no temporary folder, and leaves the protected file's content and modification time unchanged.
+- **Requests:** another host, a host that only begins or ends like the right one, another port, `http`, a user name in the URL, a query string, an encoded or `..` path, a page the state does not need, each forbidden path above, and every method other than `GET` are refused before they reach the server.
+- **Session:** the cookie goes only to the current state's page request, never to a static file or a refused request. A planted secret in the output is caught.
+- **Guard:** it refuses and counts plain requests, tunnels and WebSocket upgrades, and opens no connection. Outside that one test of the controls, a browser start without it, or with any address exempted, is refused.
+- **Fixture helper:** it is refused when started by itself; with any argument; with an unknown request; with a missing or different marker in any one of the three places; with a different session secret; with a database, log or identity that is not the rehearsal's; and with a real-looking AWS, Cognito or role setting. In each case no application code is loaded and nothing is signed or created. The test record gives `notice-changed` and can never give a valid result, for either gate.
+- **Database:** a database that is not this run's is refused before any row changes. After a failure injected in the middle of the matrix, the rows are restored exactly. This uses a throwaway PostgreSQL started by the test.
+- **Completeness:** a missing image, a wrong status and a wrong gate state each give a nonzero exit.
+
+*In the browser:* every control above passes in every capture run, and the PR includes the counts from the listeners, the relay, the guard and the rehearsal's server. The test file also runs step 1 once with only the usual loopback exemption put back, so that everything else still goes to the guard. Step 1 must then fail, which shows that the controls can detect a gap.
+
+*Rehearsal, after a production build of the exact head:*
+- With `REHEARSAL_OUT` and without `--capture`: all 46 existing checks pass, with the same names, and no browser starts. The protected file is not touched.
+- The default output is run, not only read: in a disposable copy of the repository at the exact head, `npm run rehearse:flight-deck` with no argument and no `REHEARSAL_OUT` passes the same 46 checks, starts no browser, and changes one tracked file only, `docs/flight-deck/screens/production-rehearsal.json`, in its existing format. The original checkout is unchanged.
+- With `--capture`: the same 46 checks pass, together with the capture checks, and all 48 images and the manifest are present.
+- After the last two runs, `git status` is unchanged and no process or temporary folder of the run remains.
+- The reviewers look at every image and compare it with its manifest entry.
+
+*Verification, at the exact head SHA:*
+- The scope diff shows the four files and no others, and every existing check in `rehearse-production.mjs` is unchanged.
+- Boundary enforcement passes, and the boundary and census self-tests pass (132 of 132).
+- The required checks pass on Linux. Any Windows unit-test failure is explained against the base. Lint reports no new warning.
+- No image, manifest or generated results file is committed.
+
+**The exception.** It names the one branch and the four paths above, with no wildcards and no structural exception, and leaves the existing exceptions unchanged. A `phase-4/*` branch is enforced on paths, so it is needed even though no presentation file changes. The checker reads exceptions from the merge base, so it has no effect until it is on `main`.
+
+**Known limits**
+- **Not yet prototyped or proved:** the browser guard and relay, and the confinement of output on each platform. This entry sets what they must achieve; it does not show that they can. If either fails, the implementation stops and returns to the founder.
+- **Linux CI will not run the new test file.** CI runs named test files, and the lists are in `package.json` and the workflow, which are outside this scope. The tests are run by hand at the exact head and reported in the PR. Adding them to CI needs its own authorization.
+- The controls show that the request types they try do not get past the guard. They are not a proof about every possible kind of traffic, and nothing is recorded at the operating-system level.
+- The output and helper checks protect against mistakes, substituted folders and use outside the rehearsal. They are not a defence against a hostile program running with the user's own rights, which could change the files afterwards. This does not excuse a file created outside the verified directory.
+- The manifest records the build ID, but the script cannot prove that the build came from the recorded commit. The build is made immediately before the run, and reviewers confirm it.
+- **Not captured; source review only:** Gates as seen by a signed-in person who is not a founder; an unknown sign-in time; Gates' messages after a submission; a valid public-form approval and its form, which cannot exist while the notice is a draft; and Health's row for a deactivated operator.
+- The images are a visual baseline for deciding P9 and R8. They do not accept either one, and they are not an accessibility result, a real Cognito or MFA sign-in, staging evidence, manual task 7 or Gate G4.
+- Dates and operator ids differ between runs, so later comparisons are made by eye, not pixel by pixel.
+
+P9, R8, R9, R10 and every other finding stay separate. Gate G4 stays closed.
