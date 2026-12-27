@@ -17,6 +17,13 @@
 //   npm run build && npm run rehearse:flight-deck
 //
 // Writes docs/flight-deck/screens/production-rehearsal.json.
+//
+// Decision 63 (rehearsal-capture.mjs), on Windows only; refused elsewhere:
+//   REHEARSAL_OUT=<new or empty directory outside every checkout>
+//       writes the results there, and nothing to the repository;
+//   the argument --capture, with REHEARSAL_OUT, also captures the screens
+//       that exist only in production mode, as images with a manifest.
+// Any other argument is refused, before anything is written.
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -25,6 +32,7 @@ import path from "node:path";
 import { randomBytes, randomInt } from "node:crypto";
 import { createRequire } from "node:module";
 import pg from "pg";
+import { judgeInvocation, openOutput, RESULTS_FILE, runCapture } from "./rehearsal-capture.mjs";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -37,10 +45,24 @@ const check = (name, ok, detail = "") => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const secret = () => randomBytes(32).toString("hex");
 
+const invocation = judgeInvocation({ argv: process.argv.slice(2), env: process.env, root: ROOT });
+if (invocation.refusal) {
+  console.error(`Refused: ${invocation.refusal}. Nothing was written.`);
+  process.exit(2);
+}
+
 if (!fs.existsSync(path.join(ROOT, ".next/BUILD_ID"))) {
   console.error("No production build. Run `npm run build` first.");
   process.exit(2);
 }
+
+// Held from here to the end of the run, or null for the default output.
+const output = invocation.output
+  ? await openOutput(invocation.output).catch((e) => {
+      console.error(`Refused: ${e instanceof Error ? e.message : String(e)}. No results file was written.`);
+      process.exit(2);
+    })
+  : null;
 
 // ---------- TLS-only PostgreSQL with a self-signed CA ----------
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "fd-rehearsal-"));
@@ -105,6 +127,7 @@ const env = {
   FLIGHT_DECK_OUTBOUND_EMAIL_ENABLED: "true",
 };
 delete env.FLIGHT_DECK_DIST_DIR;
+output?.protect([pgPassword, ...Object.entries(env).filter(([n]) => /^FLIGHT_DECK_.*(PEPPER|SECRET|TOKEN|URL)$/.test(n)).map(([, v]) => v)]);
 
 const tsx = path.join(ROOT, "node_modules/tsx/dist/cli.mjs");
 const admin = (...args) => runTs("scripts/flight-deck/admin.ts", ...args);
@@ -214,6 +237,7 @@ try {
       return {};
     }
   })();
+  output?.protect([minted.session]);
   const ev1 = s3.objects.get(`${BUCKET}/flight-deck/events/000000000001.json`)?.toString("utf8") ?? "";
   check("the approval is event 1 in the protective log (S3, conditional write)", /"kind":"gate-recorded"/.test(ev1) && s3.requests.some((r) => r.method === "PUT" && r.ifNoneMatch === "*"));
   check("the protective log holds no address or name", !/@|Rehearsal Founder/.test(JSON.stringify([...s3.objects.values()].map(String))));
@@ -344,6 +368,11 @@ try {
   }
   check("a scheduled call is accepted at once (202, well under 5 s) and the tick completes after the response", accepted.status === 202 && answeredMs < 2000 && runsAfter === runsBefore + 1, `${accepted.status} in ${answeredMs} ms; runs ${runsBefore} -> ${runsAfter}`);
 
+  // Decision 63: the only point where captures run, and only when asked.
+  if (invocation.capture) {
+    for (const c of await runCapture({ output, commit: invocation.commit, root: ROOT, workDir: work, pgPort, pgPassword, ca, s3, port: PORT, env })) check(c.name, c.ok, c.detail);
+  }
+
   // The protective log becomes unreachable: contact must stop and the
   // monitor must say so.
   await s3.stop();
@@ -363,6 +392,17 @@ try {
 }
 
 const failed = results.filter((r) => !r.ok);
-fs.writeFileSync(OUT, JSON.stringify({ at: new Date().toISOString(), passed: results.length - failed.length, failed: failed.length, results }, null, 2));
-console.log(`\n${results.length - failed.length} passed, ${failed.length} failed. Results: ${path.relative(ROOT, OUT)}`);
+const report = JSON.stringify({ at: new Date().toISOString(), passed: results.length - failed.length, failed: failed.length, results }, null, 2);
+if (output) {
+  try {
+    await output.write(RESULTS_FILE, report);
+    await output.close();
+  } catch (e) {
+    console.error(`The output is not complete: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+} else {
+  fs.writeFileSync(OUT, report);
+}
+console.log(`\n${results.length - failed.length} passed, ${failed.length} failed. Results: ${output ? path.join(output.directory, RESULTS_FILE) : path.relative(ROOT, OUT)}`);
 process.exit(failed.length ? 1 : 0);
