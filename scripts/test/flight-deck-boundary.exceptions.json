@@ -63,6 +63,14 @@
       "structural": [
         "src/app/flight-deck/gates/page.tsx"
       ]
+    },
+    {
+      "branch": "phase-4/r9-lift-context",
+      "decision": 65,
+      "reason": "R9, in part: on Health, give each suppression waiting for a lift confirmation its own enclosure with its state, scope, basis, date and exact id, and say before the button what confirming does and does not do; from data the page already reads, with no name, recorder or keyed hash (deferred to a separate decision); text and grouping only, preserving all controls, conditions that show them, actions, checks and authorization behavior",
+      "structural": [
+        "src/app/flight-deck/health/page.tsx"
+      ]
     }
   ]
 }
