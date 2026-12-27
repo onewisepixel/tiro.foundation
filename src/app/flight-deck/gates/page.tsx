@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { SubmitButton } from "@/components/flight-deck/client";
 import { Badge, Field, Notice, PageTitle, Section, when } from "@/components/flight-deck/ui";
 import { privacyNoticeIsDraft, PRIVACY_NOTICE_VERSION } from "@/lib/flightDeck/config";
-import { GATE_STATEMENTS, isFreshAuth, verifyGate } from "@/lib/flightDeck/gates";
+import { APPROVAL_FRESHNESS_MS, GATE_STATEMENTS, isFreshAuth, verifyGate } from "@/lib/flightDeck/gates";
 import type { SessionActor } from "@/lib/flightDeck/identity";
 import { getActor, getBootstrapRuntime } from "@/lib/flightDeck/runtime";
 import { approveGateAction } from "./actions";
@@ -39,6 +39,7 @@ export default async function GatesPage({ searchParams }: { searchParams: Promis
     }),
   );
   const fresh = isFreshAuth(actor.authTime);
+  const recentUntil = actor.authTime ? when(new Date(Date.parse(actor.authTime) + APPROVAL_FRESHNESS_MS).toISOString()) : null;
   const founder = actor.role === "founder";
   const consoleOk = status[0].check?.ok === true;
 
@@ -49,15 +50,15 @@ export default async function GatesPage({ searchParams }: { searchParams: Promis
         again every time it is used. Approving the console does not open the public form or permit any message.
       </PageTitle>
       <Notice params={params} />
-      {!founder ? <p className="mb-6 text-sm">Only a founder can approve launch gates.</p> : null}
+      {!founder ? <p className="fd-withheld mb-6">Only a founder can approve launch gates.</p> : null}
       {founder ? (
-        <p className="mb-8 text-sm">
-          You last proved your identity {actor.authTime ? when(actor.authTime) : "at an unknown time"}.{" "}
-          {fresh ? (
-            <Badge tone="done" glyph="✓">
-              Fresh enough to approve
-            </Badge>
-          ) : (
+        <p className="fd-state mb-8">
+          {!actor.authTime
+            ? "This session does not record when you last proved your identity, so it cannot be used to approve."
+            : fresh
+              ? `You last proved your identity ${when(actor.authTime)}. Fresh enough to approve when this page loaded. For approval, this sign-in counts as recent until ${recentUntil}. This is a precondition, not an approval: the server checks it again when you submit.`
+              : `You last proved your identity ${when(actor.authTime)}. For approval, this sign-in counted as recent until ${recentUntil}.`}{" "}
+          {fresh ? null : (
             <a className="tiro-link" href="/flight-deck/auth/login?reauth=1">
               Sign in again to approve (required within 10 minutes)
             </a>
@@ -82,9 +83,9 @@ export default async function GatesPage({ searchParams }: { searchParams: Promis
           </p>
           {founder && !check?.ok ? (
             gate === "public-form" && !consoleOk ? (
-              <p className="text-sm text-[var(--tiro-text-muted)]">Approve the console first.</p>
+              <p className="fd-withheld">Approve the console first.</p>
             ) : gate === "public-form" && privacyNoticeIsDraft() ? (
-              <p className="text-sm text-[var(--tiro-text-muted)]">
+              <p className="fd-withheld">
                 Not available: the privacy notice ({PRIVACY_NOTICE_VERSION}) is still a draft. The reviewed notice must be in place first.
               </p>
             ) : (
@@ -102,7 +103,7 @@ export default async function GatesPage({ searchParams }: { searchParams: Promis
                   <input type="checkbox" name="attest" value="yes" required />
                   {GATE_STATEMENTS[gate]}
                 </label>
-                <SubmitButton tone="primary">{fresh ? "Approve" : "Sign in again, then approve"}</SubmitButton>
+                <SubmitButton tone={fresh ? "primary" : undefined}>{fresh ? "Approve" : "Sign in again, then approve"}</SubmitButton>
               </form>
             )
           ) : null}
