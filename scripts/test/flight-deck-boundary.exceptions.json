@@ -55,6 +55,14 @@
         "scripts/flight-deck/rehearsal-capture-fixtures.ts",
         "scripts/test/flight-deck-rehearsal-capture.test.mjs"
       ]
+    },
+    {
+      "branch": "phase-4/p9-r8-gates-presentation",
+      "decision": 64,
+      "reason": "P9 and part of R8: on Gates, show sign-in freshness as a precondition with its expiry and not as an approval, use the default button tone when the sign-in is not recent, and use the state and withheld forms; no new data read, and the approver stays as six characters of the id (showing a name is deferred to a separate decision); presentation only, preserving all controls, conditions that show them, actions, checks and authorization behavior",
+      "structural": [
+        "src/app/flight-deck/gates/page.tsx"
+      ]
     }
   ]
 }

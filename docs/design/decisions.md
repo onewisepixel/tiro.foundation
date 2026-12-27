@@ -677,3 +677,174 @@ An attempt that fails without being recorded by the relay or the guard proves no
 - Dates and operator ids differ between runs, so later comparisons are made by eye, not pixel by pixel.
 
 P9, R8, R9, R10 and every other finding stay separate. Gate G4 stays closed.
+
+## 2026-12-26 — Milestone 3.0 Phase 4: show sign-in freshness as a precondition, not an approval, on Gates (P9 and part of R8), proposed
+
+**Verdict. Proposed; pending founder acceptance.** The founder approved preparing this draft on December 26, 2026 at 19:09 (Houston time), and nothing more. Nothing is implemented. **Three separate steps come first:** the founder accepts this draft at its exact head; its merge into `main` is authorized; the implementation is then authorized separately. P9 was accepted in principle in the PR 4.6 review (`docs/design/phase-4/pr-4-6/semantic-review.md` §5, §7), to be verified once Gates could be captured. R8 is in the Gate G4 preflight (`docs/design/phase-4/pr-4-7/g4-preflight.md` §3.3) and was never authorized. Where the preflight's wording differs from this entry, this entry's is the one proposed.
+
+**R8 has three parts. This entry proposes two:** the freshness line and the button's tone. **The third, showing the approver's name, is deferred.** Accepting this entry does not authorize it (see "Deferred: the approver's name").
+
+| # | Decision | Status | Rationale | Conditions and open questions |
+| --- | --- | --- | --- | --- |
+| 64 | **On Gates, show a recent sign-in as a precondition with its expiry time, not as a completed approval, and give the button the default tone when the sign-in is not recent (R8, in part). Set the sign-in line as a state line and the withheld reasons in the withheld form (P9).** The approver stays as six characters of the id, as today. The wording, scope and acceptance criteria follow this table. Implementation only on the branch `phase-4/p9-r8-gates-presentation`, under the exception for decision 64 in `scripts/test/flight-deck-boundary.exceptions.json` | **Proposed: pending founder acceptance** | "✓ Fresh enough to approve" has the same form as "✓ Approved by …" below it, so a precondition looks like an approval. It also never says when it lapses. A filled button that leads to sign-in looks like the approval itself | P9 and these two parts of R8 only: presentation, not authorization, with no new data read. Does not authorize the approver's name, R6, R7, R9, R10, R11 or any other finding, staging, real data, settings, deployment or Gate G4. The implementation PR is separate, and its merge requires the founder's review of its exact head.<br><br>**For the founder to decide:** whether two states that the capture tool cannot make, an unknown sign-in time and a viewer who is not a founder, may be accepted on rendered HTML, without an image (see "Evidence") |
+
+**What the source establishes (read at `be0de1d`)**
+
+- A sign-in is recent if no more than `APPROVAL_FRESHNESS_MS` (10 minutes) has passed since the session's `authTime`; exactly 10 minutes still counts. The page works this out once, when it loads.
+- `approveGate` applies the same limit again on submit, with its other checks. If the time is too old or missing, nothing is recorded and the founder is sent to `/flight-deck/auth/login?reauth=1`.
+- `authTime` is the identity provider's `auth_time`, in whole seconds. It can be missing, and then approval is refused.
+- **The application does not verify the second factor itself.** The user pool enforces it before issuing a token (`oidc.ts`). The page knows when the founder last signed in, not how. The preflight's "You signed in with your second factor at …" is therefore not used.
+- `verifyGate` gives seven invalid reasons. For a valid approval it returns the signed approval, which holds an id and no name.
+- **Gates is outside recovery isolation.** It must work before the console opens, so it does not use `requirePage`. While recovery is locked, every other private page redirects to Recovery, but Gates is still served.
+
+**What the baseline images show, and what they do not**
+
+The one baseline is the R12 capture (decision 63) at `550ddc720393d8bb03352cfa544ce78f6af93f26`, whose tree, `52d0fa990a9fefe00ed7ef3886cde97871feab98`, is the tree of merged `main` at `be0de1dc3851d966c2d9f3a4c04b3cbe4fa1134b` (PR #42). The first run stopped after 24 of 48 images, when the relay's connection to the local server timed out; it exited 1, and its rows were restored. It is not used. An unchanged second run exited 0: 52 of 52 checks, 64 isolation controls and 48 of 48 images. For this draft, all 48 files were matched to the manifest's hashes, and all 40 Gates images were looked at.
+
+- **Shown,** in both themes at 1440 and 390 px:
+  - "✓ Fresh enough to approve" in the same form as the console's "✓ Approved by …", and also above "Not approved" and "Not valid" gates;
+  - the same filled button for "Approve" and for "Sign in again, then approve";
+  - all seven invalid reasons, "Not approved", and both withheld reasons that a founder sees.
+- **Not shown; known from source only:** an unknown sign-in time; Gates for an operator or reviewer, including "Only a founder can approve launch gates."; Gates while recovery is locked; the messages after a submission; a page left open past the 10 minutes; the public form's own approval form, and a valid public-form approval, which cannot exist while the notice is a draft.
+- The sessions and approval are synthetic. The images are not evidence of a real Cognito sign-in, a second factor, accessibility, staging or Gate G4.
+
+**Proposed wording and form (decision 64)**
+
+*1. The sign-in line,* for a founder only, as today. One paragraph in the existing `fd-state` form, with no badge, tone or glyph. Times use the page's existing format, for example "2026-12-26 17:07 UTC".
+
+| Sign-in time | Proposed text |
+| --- | --- |
+| Recent | "You last proved your identity {time}. Fresh enough to approve when this page loaded. For approval, this sign-in counts as recent until {time + 10 minutes}. This is a precondition, not an approval: the server checks it again when you submit." |
+| Not recent | "You last proved your identity {time}. For approval, this sign-in counted as recent until {time + 10 minutes}." Then the existing link, unchanged: "Sign in again to approve (required within 10 minutes)" |
+| Unknown | "This session does not record when you last proved your identity, so it cannot be used to approve." Then the same link. No time is shown or estimated |
+
+- The expiry is `authTime` plus the exported `APPROVAL_FRESHNESS_MS`, never a second copy of the number and never counted from when the page loaded. `isFreshAuth` alone decides whether the sign-in is recent.
+- It is a fixed time, written by the server, with no countdown or script. Every sentence stays true on a page left open.
+- The format drops seconds, so the time shown is never later than the real limit, and less than a minute earlier.
+
+*2. Each gate's status: unchanged,* in words, tones, glyphs and form.
+
+| State | Text |
+| --- | --- |
+| Valid approval | "Approved by {last six characters of the id} on {time}" |
+| No row | "Not approved" |
+| `unsigned` | "Not valid: recorded without a verified approval (for example from the old admin script); it opens nothing" |
+| `bad-signature` | "Not valid: its signature does not verify; it opens nothing" |
+| `approver-inactive` | "Not valid: its approver is no longer an active operator" |
+| `approver-not-founder` | "Not valid: its approver is no longer a founder" |
+| `subject-mismatch` | "Not valid: its approver's identity no longer matches" |
+| `notice-changed` | "Not valid: the privacy notice has changed since it was approved" |
+| `wrong-gate` | "Not valid: it is filed under the wrong gate" |
+
+*3. Withheld reasons.* The words and conditions are unchanged. All three take the existing `fd-withheld` form: "Only a founder can approve launch gates.", "Approve the console first." and "Not available: the privacy notice (…) is still a draft. The reviewed notice must be in place first."
+
+*4. The approval form.* It keeps its enclosure (`fd-panel`), statement, required checkbox, fields and order. The button is filled only when the sign-in is recent; otherwise, including when the time is unknown, it has the default outline. Its words, and so its accessible name, are unchanged: "Approve", or "Sign in again, then approve". It is not disabled, and it submits as today.
+
+**Scope (decision 64): exactly one implementation file**
+
+| File | Boundary | Change |
+| --- | --- | --- |
+| `src/app/flight-deck/gates/page.tsx` | Mixed, an authorization screen; exception `structural` | Parts 1, 3 and 4 above |
+
+`fd-state` and `fd-withheld` already exist, so no stylesheet changes. P9 alone would need no exception. The two parts of R8 do: they change text, conditions and an import.
+
+**The implementation must not modify:**
+- the data the page reads, or who approved as it is shown;
+- `gates/actions.ts`, `gates.ts`, the 10-minute limit, or any check, signature, statement or recorded field;
+- sign-in, re-authentication, the callback, sessions, identity, roles, the runtime, recovery or `src/proxy.ts`;
+- which controls, links and reasons appear, for whom and when;
+- `messages.ts`, shared components, any stylesheet, Health, sign-in or any public page;
+- the rehearsal, its 46 checks, the capture tool, E2E, the census, the boundary checker or any test;
+- `docs/flight-deck/manual-tests.md`, workflows, dependencies, committed evidence, deployment, staging or settings.
+
+**Evidence: no protected tooling changes**
+
+- The capture tool requires the words "Fresh enough to approve" in every Gates state with a recent sign-in, and their absence in the stale one. The proposed text keeps them, so **the same unmodified tool makes the images before and after.** If the wording changes in review and drops them, the tool must change too, which is outside this decision.
+- The tool cannot make an unknown sign-in time or a session that is not a founder's. **These two are proposed for acceptance on rendered HTML, not images:** the real page, `gates.ts` and in-memory identity store, with only the request's runtime and the action import replaced, run from a script outside the repository. The script and its output go with the PR's evidence.
+- **A prototype of this design was rendered that way for this draft,** in a throwaway copy, for 81 combinations of role, sign-in time and gate state, and met the rendered-HTML criteria below. That shows the wording and scope can work together. It is not the implementation, a production build, a browser, a real session or a manual test, and it does not replace any criterion below.
+- **Not proposed; each needs its own decision:**
+  - *A committed render test.* Smallest scope: one new file under `scripts/test/`, run by hand, as in decision 63. Running it in CI would also change `package.json` or the workflow.
+  - *Images of the two states.* Smallest scope: three protected files, `rehearsal-capture.mjs`, `rehearsal-capture-fixtures.ts` and their test, because the helper accepts only three fixed requests and the matrix is fixed at 48.
+
+**Acceptance criteria for the P9/R8 PR**
+
+*Images, before and after:*
+- After a production build of the exact head, `--capture` with a new `REHEARSAL_OUT` gives 52 of 52 checks and 48 of 48 images. A failed run is reported, not hidden, and is repeated without changes.
+- The baseline is the capture above. It stands only if nothing but `docs/` and the exceptions file differs between `be0de1d` and the PR's merge base. Otherwise a new baseline is made at the merge base.
+- The reviewers compare all 48 pairs by eye, in both themes and at both widths:
+
+| Images | Expected difference |
+| --- | --- |
+| `gates-approved`, `gates-wrong-gate`, `gates-notice-changed` (12) | The sign-in line; the withheld form of the draft-notice line |
+| `gates-absent`, `gates-unsigned`, `gates-bad-signature`, `gates-approver-inactive`, `gates-approver-not-founder`, `gates-subject-mismatch` (24) | The sign-in line; the withheld form of "Approve the console first."; the button still filled |
+| `gates-stale` (4) | The sign-in line, with the same link; the withheld form of "Approve the console first."; the button outlined |
+| `sign-in`, `health` (8) | None |
+
+- Dates and ids differ between runs. The approver is six characters in every image, before and after, and no name appears in its place.
+- In every Gates image, ✓ appears only on a valid approval, nothing is cut off or overflows, and the enclosure is unchanged.
+
+*Rendered HTML, each of the three roles with a recent, old and unknown sign-in, for all nine gate states (81 combinations), before and after:*
+- Both gate sections are identical, apart from the withheld class and the button's tone. Forms, fields, hidden values, buttons, links, headings and their order are identical.
+- The page makes the same identity reads, the same number of times. No name, address or provider subject appears in the page's content.
+- The done tone appears only on a valid approval. The filled button appears only for a founder with a recent sign-in.
+- An operator and a reviewer see "Only a founder can approve launch gates.", and no sign-in line or form.
+- At exactly 10 minutes the sign-in counts as recent; one millisecond later it does not.
+- The unknown state shows no time, and never says that the sign-in is or was recent.
+
+*Unchanged behaviour:*
+- The existing unit tests for `approveGate` and `verifyGate` pass unedited: a stale sign-in, a wrong key, an altered record, and an approver who is not or is no longer a founder are refused.
+- All 46 existing rehearsal checks pass with the same names.
+- E2E passes on both stores, with the same 83 checks as the last recorded runs (decision 62; `e2e.mjs` has not changed since). Gates is still 404 in the local demo, for every role.
+- The census matches the baseline exactly on both stores. It records Gates only as a 404, so it proves that nothing else changed, not that Gates is right.
+- The public site has no shared file in this change, so the scope diff is its evidence. The rehearsal's check that `/pilot` stays closed also passes.
+
+*Verification, at the exact head SHA:*
+- The scope diff shows the one file and no others.
+- Boundary enforcement passes, and the boundary and census self-tests pass (132 of 132). Two of them search this page's source for `{fresh ? "Approve" : "Sign in again, then approve"}` and `minLength={8}`, so each must still occur there exactly once.
+- The required checks pass on Linux. Any Windows unit-test failure is explained against the base. Lint reports no new warning.
+- **There is no axe evidence for Gates, before or after,** and the PR says so: E2E runs axe in the local demo, where Gates is 404. Nothing is reported as an accessibility result, a real sign-in, staging acceptance or a completed manual task.
+- No image, manifest or results file is committed.
+
+**The exception.** It names the one branch and the one structural file, with no protected path and no wildcard, and leaves the existing exceptions unchanged. The checker reads exceptions from the merge base, so it has no effect until it is on `main`. For a file in `structural`, the checker suppresses **every** finding, including a changed permission check, data read or action. It would not catch an approver's name added here.
+
+**Independent scope checklist.** The reviewers therefore compare `gates/page.tsx` with its merge base themselves, and confirm each point:
+1. The only import change is `APPROVAL_FRESHNESS_MS`, added to the existing import from `gates.ts`.
+2. There is no new or changed read: no `findOperator`, `listOperators`, `operatorDirectory`, `checkRecovery` or store call is added.
+3. "Approved by" still shows `check.approval.operatorId.slice(-6)`.
+4. The sign-in line has the three texts above. The expiry is computed only from `actor.authTime` and `APPROVAL_FRESHNESS_MS`, and the choice between the texts uses only `actor.authTime` and the existing `fresh`.
+5. The button's `tone` depends only on `fresh`. Its words are unchanged.
+6. The only other changes are `className` on the sign-in line and the three withheld reasons.
+7. The runtime guard, session check, gate reads, `REASON`, the conditions that show each control, the form, action binding, hidden fields, validation and links are byte-identical.
+
+**Deferred: the approver's name (the third part of R8)**
+
+*Not part of decision 64.* It needs its own decision number, exact text, exception and founder authorization. "Yes" to this entry is not that authorization.
+
+*Why it is deferred.* Six characters do not tell a person who approved, so the finding stands. But showing a name is a disclosure, not only presentation:
+- It needs a new identity read, because `verifyGate` returns no name.
+- Gates is outside recovery isolation, so it would show a person's name from a copy that has not been checked against the protective log.
+- Closing that gap is not a presentation change. `checkRecovery`, and `recovered` and `requirePage`, which call it, can store a recovery lock and write an audit event. A page must not do that just to choose a label.
+
+*No existing read-only check gives the same assurance (read at `be0de1d`).* Every caller that asks whether recovery is verified uses `checkRecovery`. The stored lock (`settings().recoveryLock`) can be read without writing, but it misses a restored copy not yet detected and a log that cannot be reached. The other reads it uses (the head, the fence and the log) are separate; combining them on this page would duplicate the safety rule. A read-only form of the check would be a change to protected recovery code, with its own review.
+
+*The alternative, if the founder wants it.* A later decision could show "Approved by {name} on {time}" for a valid approval. The founder would have to authorize these disclosures explicitly:
+- **to every active, signed-in operator, whatever their role,** since Gates is shown to all of them. While the console is open and recovery is verified, Health already shows them every operator's name and address;
+- **while the console is closed but a public-form approval is still valid,** when Health is not available and Gates is. This cannot happen while the notice is a draft;
+- **from an unverified recovery copy,** while every other private page is withheld. The approver's standing may itself be out of date there.
+
+*Conditions for that proposal:*
+- One `findOperator` call for each valid approval, and none for an invalid one. Not `operatorDirectory()`, which the preflight suggested: it reads every operator's record, with addresses and provider subjects, to show one name.
+- **The second read can disagree with the first.** The operator may be deactivated, demoted or rebound between `verifyGate` and the lookup. The name is shown only if the returned record has the signed approval's operator id, is active, is a founder, and has the signed approval's provider subject. If any of these fails, the read fails, or the name is blank, today's six characters are shown.
+- **The lookup never changes the gate's status.** `verifyGate` alone decides whether the row is valid, and which controls appear. A mismatch changes the label only.
+- The name is what the operator record says now, not part of the signed approval, and two people could share one. The signed id remains the record.
+
+**Known limits, left unchanged**
+- On a page left open past the limit, the button stays filled and still says "Approve". The time shown has passed, and submitting leads to sign-in, not to an approval.
+- After signing in again, the founder must return to Gates if the console is open, because sign-in then lands on Now, and must tick the statement again. Nothing is approved by signing in.
+- If the provider sends no sign-in time again, the state stays unknown and approval stays refused.
+- "Fresh enough to approve" also appears when there is nothing to approve, as today. It describes the sign-in's age only. Submitting can still be refused for another reason.
+- While recovery is locked, Gates still shows each gate's status, and six characters of an id, from the unverified copy, as today.
+- The page's introduction still says "a founder who has just signed in with their second factor". That is the rule the pool enforces; this change does not test it.
+- Health's "Launch gates" section still shows the approver's full id and says that gates are recorded with the gate script. Both are outside this decision.
+
+**Manual task 7** (approve a launch gate, with a real Cognito sign-in and second factor) remains a separately authorized staging task. This change neither performs it nor prepares staging for it. The rest of R8, R6, R7, R9, R10, R11 and every other finding stay separate. Gate G4 stays closed.
