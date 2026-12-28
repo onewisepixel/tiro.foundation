@@ -848,3 +848,142 @@ The one baseline is the R12 capture (decision 63) at `550ddc720393d8bb03352cfa54
 - Health's "Launch gates" section still shows the approver's full id and says that gates are recorded with the gate script. Both are outside this decision.
 
 **Manual task 7** (approve a launch gate, with a real Cognito sign-in and second factor) remains a separately authorized staging task. This change neither performs it nor prepares staging for it. The rest of R8, R6, R7, R9, R10, R11 and every other finding stay separate. Gate G4 stays closed.
+
+## 2026-12-27 — Milestone 3.0 Phase 4: say what a waiting lift is, and what confirming it does, on Health (R9), proposed
+
+**Verdict. Proposed; pending founder acceptance.** The founder approved preparing this draft on December 27, 2026 at 01:23 (Houston time), and nothing more. Nothing is implemented. **Three separate steps come first:** the founder accepts this draft at its exact head; its merge into `main` is authorized; the implementation is then authorized separately. R9 is in the PR 4.6 review (`docs/design/phase-4/pr-4-6/semantic-review.md` §4.1, §6) and the Gate G4 preflight (`docs/design/phase-4/pr-4-7/g4-preflight.md` §3.3). Where the preflight's proposal differs from this entry, this entry's is the one proposed.
+
+**This closes only part of R9.** The preflight asked for whose opt-out it is, its scope, and when it was recorded. This entry shows the scope, basis and date. It does not show whose it is, or who recorded it: both are deferred, with reasons below.
+
+| # | Decision | Status | Rationale | Conditions and open questions |
+| --- | --- | --- | --- | --- |
+| 65 | **On Health, give each suppression waiting for a lift confirmation its own enclosure, with its state, scope, basis, date and exact id, and say before the button what confirming does and does not do (R9, in part).** Only data the page already reads is used. The wording, scope and acceptance criteria follow this table. Implementation only on the branch `phase-4/r9-lift-context`, under the exception for decision 65 in `scripts/test/flight-deck-boundary.exceptions.json` | **Proposed: pending founder acceptance** | A founder now sees only an opaque id and "Confirm lift again", repeated for each row. The scope, basis and date are lower on the same page, but nothing there carries the id. Confirming reduces protection, so its meaning belongs before the button | Text and grouping only. Every control, its binding and its authorization stay as they are. Does not authorize a name, a recorder, R6, R7, R10, R11 or any other finding, staging, real data, settings, deployment or Gate G4. The implementation PR is separate, and its merge requires the founder's review of its exact head.<br><br>**For the founder to decide:** (1) whether the button may stay on a row that is already lifted or has no record, as today, with text that says so; (2) whether evidence from a script outside the repository is enough, or a committed test is wanted (see "Evidence") |
+
+**What the source establishes (read at `beba5f6`)**
+
+- **What a row is.** An open task whose key is `lift-confirm:` and a suppression id. Recovery or a ledger replay opens it on finding a recorded lift for a suppression that is still in force in this database. It is not a request from anyone. The recorded lift may never have taken effect, because the log is written before the database commits.
+- **Id to row is exact.** The id is the suppression's primary key, so it matches one record or none. Task keys are unique, so a suppression has at most one such task. Health already loads every suppression, lifted or not, and shows its scope, basis and date to all three roles.
+- **`effectiveAt` is when this suppression took effect.** Replay keeps the original time. It is not the date of the lift, the recovery or any request.
+- **The date does not show a later opt-out.** If the person opts out again with the same scope while the suppression is in force, no record or log event is added, and the lift still waits.
+- **`basis` is the stored reason for the suppression,** not for the lift: `unsubscribe`, `withdrawal`, `founder-hold`, `bounce` or `complaint`. A founder's hold and a bounce are not requests by the person.
+- **What confirming does.** For a suppression in force, `confirmLiftAction` lifts that one, which writes a new protective event, and closes its task. It restores no permission and changes no stage, case, approval or other suppression.
+- **A row can outlive its reason.** "Lift (only if they asked)" in the lower panel lifts the suppression but leaves the task open. Confirming then changes no suppression, writes no protective event and only closes the task.
+- **A missing record** is not produced by any action found. Confirming one is refused ("That record no longer exists.") and nothing changes.
+- The tasks and the suppressions are two reads, a moment apart. The text describes the second one. The action reads again on submit.
+
+**Proposed wording and form (decision 65)**
+
+*1. Above the rows, once,* in place of "Lifted opt-outs back in force after a recovery (a founder must confirm each lift again, only if the person asked):". The same for every role:
+
+> When recovery finds a recorded lift for a suppression that is still in force, it leaves that suppression in place and opens a reminder for a founder. A row here is not evidence that anyone has asked again, and it does not show whose suppression it is.
+>
+> A founder confirms a lift only with reliable, still-available evidence of the exact suppression and the person's request to lift it, and no later opt-out or instruction to keep protection in place. A later opt-out may not change the date shown. Do not recover erased information to make this decision. If anything is uncertain, leave the suppression in force.
+
+*2. Each row,* in its own enclosure (the existing `fd-attest`, now around each decision instead of around the list), in this order: the state line, the exact id, the consequence (the existing `fd-consequence`), then the control.
+
+| Record for that exact id | State line | Consequence |
+| --- | --- | --- |
+| In force | "{n} of {total}: in force · scope {scope} · basis {basis} · took effect {time}" | "Confirming lifts this suppression only, and records a new protective event. It does not authorize contact: any other suppression still applies, and so does every other check." |
+| Already lifted | "{n} of {total}: already lifted {time} · scope {scope} · basis {basis} · took effect {time}" | "Confirming changes no suppression. It only closes this reminder." |
+| None | "{n} of {total}: no suppression record found" | "Its state, scope, basis and date cannot be shown. Do not confirm it." |
+
+- Scope and basis are the stored codes, as in the lower panel, so the two can be compared. Times use the page's existing `when` format, to the minute.
+- **Two rows can read the same** apart from their number and id. The page does not guess between them, and the text says to leave a suppression in force when unsure.
+- Each enclosure is a `role="group"` named by its state line, so two identical buttons can be told apart by their group.
+- **The control is unchanged:** the same form, hidden id and words, "Confirm lift again", for the same viewers. An operator and a reviewer see the same rows without it, as today.
+- No badge, tone, glyph or stylesheet is added.
+
+**Deferred: whose it is, and who recorded it**
+
+*Not part of decision 65.* Either would need its own decision, exact text, exception and founder authorization.
+
+*A current relationship's name.* The preflight suggested it, "only if one exists and has not been erased". The page could look it up inside a read it already makes, and every role can already open relationships. It is still not proposed:
+- **It can name the wrong record.** A relationship matches a suppression only by its present address key. After an erasure, a new record with the same address matches the old suppression. After an address change, the right person does not match.
+- **It would join what the console keeps apart.** Suppressions are kept as keyed hashes so that they survive an erasure without the person. A name beside one links them again.
+- **Its absence would mislead.** "No current relationship record" could mean an erasure, an address change or a missing record. It must not be read as proof of erasure.
+
+*Who recorded it.* Not reliable: after a ledger replay, a restored suppression carries the id of the person who ran the replay, not of the one who recorded the opt-out. Neither person is the one who asked. When the lift was recorded, and by whom, is in the protective log, which this page does not read for it.
+
+*Also not shown:* an address, any part of the keyed hash beside a waiting row, an erased id, or any statement that a person was or was not erased.
+
+**Scope (decision 65): exactly one implementation file**
+
+| File | Boundary | Change |
+| --- | --- | --- |
+| `src/app/flight-deck/health/page.tsx` | Mixed; exception `structural` | The block that lists waiting lifts, as above |
+
+**The implementation must not modify:**
+- the two store reads, their order, or anything else the page reads;
+- which controls appear, for whom, their action, hidden fields or words;
+- `confirmLiftAction`, `liftSuppressionAction`, the suppression rules, recovery, replay, the ledger, tasks, roles or any check;
+- the lower "Suppressed recipients" panel, or any other section of Health;
+- `messages.ts`, the alert in `worker.ts`, shared components, any stylesheet, any other page or the public site;
+- E2E, the census, the rehearsal and its capture tool, the boundary checker or any test;
+- `docs/flight-deck/manual-tests.md`, workflows, dependencies, committed evidence, outbound behaviour, deployment, staging or settings.
+
+**Evidence**
+
+- **The original.** PR 4.6 captured this state as `health.pending-lift.founder`: a copy of the store, a later lift, the older copy put back, then a founder's verification. Two of its images are committed in `docs/design/phase-4/pr-4-6/`. Its script was kept outside the repository and is not on the machine used for this draft, so the state was made again with a new script.
+- **The R12 capture does not show this state.** Its `health` images have no waiting lift. This entry does not extend R12.
+- **What was run for this draft,** in a throwaway copy of `beba5f6`, on the local demo's file store with synthetic data. A person opted out of outreach; a copy was taken; both suppressions were lifted and the other person erased; the copy was put back; a founder verified. Both suppressions were in force, with two waiting rows, before anything was confirmed. All 19 checks passed. They cover today's page and a prototype of this design, with two rows, one row, an already lifted row, a missing record and all three roles. Only the missing record needed the disposable store file to be edited. The prototype used the earlier draft wording; the refined instructions above still need to be rendered and tested at the implementation head.
+- Five in-memory checks of the unmodified domain code also passed. They show the recorder and relationship problems above, and the risks under "Known limits".
+- **This is not the implementation, a production build, PostgreSQL or a manual test.** It replaces no criterion below. Bases other than `withdrawal`, and two rows that read the same, were not rendered.
+- **Not proposed: a committed test.** Its smallest scope is one new protected file, `scripts/test/flight-deck-lift-context.test.mjs`, run by hand and named in an exception's `paths`. Running it in CI would also change `package.json` or the workflow.
+
+**Acceptance criteria for the R9 PR**
+
+*In the local demo, before and after, on one disposable synthetic store (file store):*
+- The state is made as above, by ordinary demo actions. Before any confirmation, both suppressions are in force in the store and both tasks are open. The operator cannot verify the recovery.
+- Images of Health with **two waiting rows that differ in scope and date**, for a founder, in both themes at 1440 and 390 px; with **one row**; for an operator and a reviewer; and for the already lifted and missing states. The reviewers look at every image. Outside this block, nothing differs.
+- One of the two people has been erased and the other has not. **Their rows differ only in the facts listed above,** and nothing in this block says or suggests which is which.
+- Each row's scope, basis and time equal the stored record with that exact id.
+- The forms, hidden ids, their order and the button's words are identical before and after. An operator and a reviewer have none.
+- Confirming one row lifts that suppression only, writes one protective event and closes one task. The other stays in force, and the person still has no permission to be contacted.
+- Confirming an already lifted row writes no protective event. Confirming a missing one is refused, and nothing changes.
+- A repeated opt-out after the recovery leaves the row and its date as they were.
+- axe reports no new violation, nothing overflows at 320 px, and each enclosure is a named group in the accessibility tree.
+
+*Rendered HTML, from the real page, for the three roles:*
+- every scope with every basis, in force and already lifted; a missing record; and two rows with the same scope, basis and minute;
+- no name, address or part of a keyed hash in the block, and no mention of erasure;
+- with no waiting lift, the page is identical before and after;
+- the page makes the same reads, the same number of times.
+
+*Unchanged behaviour:*
+- The existing unit tests pass unedited, including those that show a lift is never replayed.
+- E2E passes on both stores with the same 83 checks, and the census matches the baseline exactly on both. Neither contains a waiting lift, so they prove only that nothing else changed.
+- The rehearsal's 46 existing checks pass with the same names, with `REHEARSAL_OUT` outside the repository.
+
+*Verification, at the exact head SHA:*
+- The scope diff shows the one file and no others.
+- Boundary enforcement passes, and the boundary and census self-tests pass (132 of 132).
+- The required checks pass on Linux. Any Windows unit-test failure is explained against the base. Lint reports no new warning.
+- No image, script or results file is committed.
+
+**Manual task 6** ("Any lift-confirmation rows are understandable") **is a separate task for a person, and is not performed by this change.** Images, rendered HTML, axe and the accessibility tree are not a screen-reader result. When it is run, with two waiting rows, the tester should be able to say, without help:
+- what is in force now, and which row each button belongs to;
+- what confirming does, and that it does not permit contact;
+- that a row does not mean anyone asked again;
+- what to do if they cannot identify the exact suppression and current request without recovering erased information, or if a later opt-out or instruction to keep protection in place is uncertain.
+
+**The exception.** It names the one branch and the one structural file, with no protected path and no wildcard, and leaves the existing exceptions unchanged. Without it, the checker rejects the prototype. The checker reads exceptions from the merge base, so it has no effect until it is on `main`. For a file in `structural`, the checker suppresses **every** finding, including a changed permission check, data read or action anywhere in Health.
+
+**Independent scope checklist.** The reviewers therefore compare `health/page.tsx` with its merge base themselves, and confirm each point:
+1. No import is added, removed or changed.
+2. No read is added or changed. `pendingLifts` and the block that builds `d` are byte-identical.
+3. Each row finds its record in `d.suppressions` by exact id only. Nothing is matched by address key, scope, basis or date.
+4. From that record, only `liftedAt`, `scope`, `basis` and `effectiveAt` are used. `emailKey`, `createdBy`, relationships and erasures are not.
+5. The confirm form is unchanged: `can(actor, "settings")`, `confirmLiftAction`, `returnTo`, `suppressionId` and "Confirm lift again". No state hides, disables or adds a control.
+6. The texts are exactly those above, for every role.
+7. Everything outside the `pendingLifts.length` block is byte-identical, including the lower panel.
+
+**Known limits, left unchanged**
+- **The page may not be enough to decide.** If reliable, still-available evidence does not identify the request and exact suppression, the founder should leave the suppression in force and the row open. That is the intended outcome.
+- **Confirming can remove the only protection.** If a person is erased with "Keep an opt-out record" while their all-contact suppression waits here, that same suppression is the record kept, and confirming its lift ends it. The page cannot detect this. The text requires evidence that no later instruction to retain protection supersedes the lift, and explicitly forbids recovering erased information. This is guidance, not an enforced safeguard; the risk must remain open for a separate governance decision before G4.
+- The button stays on already lifted and missing rows. Hiding it would change which controls appear, so it needs its own decision.
+- After an already lifted row is confirmed, the notice still says "Lift confirmed and recorded in the protective log.", although nothing new was recorded.
+- The alert at the top of Health, and the task on Now, still say that a lifted opt-out is back in force, even after it was lifted from the lower panel.
+- The lower panel still shows no id, and its own "Lift (only if they asked)" button is unchanged.
+- The rule that the person must have asked also applies to a founder's hold or a bounce, as today.
+
+The rest of R9, R6, R7, R10, R11 and every other finding stay separate. Gate G4 stays closed.
