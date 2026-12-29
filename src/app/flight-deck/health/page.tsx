@@ -112,20 +112,47 @@ export default async function HealthPage({ searchParams }: { searchParams: Promi
           </form>
         ) : null}
         {pendingLifts.length ? (
-          <div className="mt-4 fd-attest">
-            <p className="text-sm">Lifted opt-outs back in force after a recovery (a founder must confirm each lift again, only if the person asked):</p>
-            {pendingLifts.map((id) => (
-              <div key={id} className="fd-row flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="fd-hash">{id}</span>
-                {can(actor, "settings") ? (
-                  <form action={confirmLiftAction}>
-                    <Return to={here} />
-                    <input type="hidden" name="suppressionId" value={id} />
-                    <SubmitButton>Confirm lift again</SubmitButton>
-                  </form>
-                ) : null}
-              </div>
-            ))}
+          <div className="mt-4 text-sm">
+            <p className="mb-2">
+              When recovery finds a recorded lift for a suppression that is still in force, it leaves that suppression in place and opens a reminder for a founder. A row
+              here is not evidence that anyone has asked again, and it does not show whose suppression it is.
+            </p>
+            <p className="mb-3">
+              A founder confirms a lift only with reliable, still-available evidence of the exact suppression and the person&apos;s request to lift it, and no later opt-out
+              or instruction to keep protection in place. A later opt-out may not change the date shown. Do not recover erased information to make this decision. If anything
+              is uncertain, leave the suppression in force.
+            </p>
+            {pendingLifts.map((id, i) => {
+              const s = d.suppressions.find((x) => x.id === id);
+              return (
+                <div key={id} role="group" aria-labelledby={`lift-${id}`} className="fd-attest mb-3">
+                  <p id={`lift-${id}`} className="mb-1">
+                    {`${i + 1} of ${pendingLifts.length}: ${
+                      s
+                        ? `${s.liftedAt ? `already lifted ${when(s.liftedAt)}` : "in force"} · scope ${s.scope} · basis ${s.basis} · took effect ${when(s.effectiveAt)}`
+                        : "no suppression record found"
+                    }`}
+                  </p>
+                  <p className="mb-3">
+                    <span className="fd-hash">{id}</span>
+                  </p>
+                  <p className="fd-consequence">
+                    {!s
+                      ? "Its state, scope, basis and date cannot be shown. Do not confirm it."
+                      : s.liftedAt
+                        ? "Confirming changes no suppression. It only closes this reminder."
+                        : "Confirming lifts this suppression only, and records a new protective event. It does not authorize contact: any other suppression still applies, and so does every other check."}
+                  </p>
+                  {can(actor, "settings") ? (
+                    <form action={confirmLiftAction}>
+                      <Return to={here} />
+                      <input type="hidden" name="suppressionId" value={id} />
+                      <SubmitButton>Confirm lift again</SubmitButton>
+                    </form>
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
         ) : null}
       </Section>
