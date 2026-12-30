@@ -86,8 +86,11 @@ export function applySuppression(
   emailKey: string,
   scope: SuppressionScope,
   basis: "unsubscribe" | "withdrawal" | "founder-hold" | "bounce" | "complaint",
+  // Passed only by an erasure that keeps the opt-out (decision 66): always
+  // add a record of its own, so that a lift of any other record cannot end it.
+  opts: { separateRecord?: boolean } = {},
 ) {
-  const existing = activeSuppressions(tx, emailKey).find((s) => s.scope === scope);
+  const existing = opts.separateRecord ? undefined : activeSuppressions(tx, emailKey).find((s) => s.scope === scope);
   const suppression =
     existing ??
     tx.insert("suppressions", {
