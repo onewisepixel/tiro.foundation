@@ -71,6 +71,17 @@
       "structural": [
         "src/app/flight-deck/health/page.tsx"
       ]
+    },
+    {
+      "branch": "phase-4/retained-opt-out-safeguard",
+      "decision": 66,
+      "reason": "Keep an opt-out that no earlier lift can end: an erasure that keeps the opt-out always adds a new all-contact suppression with its own id and protective event, in the same transaction; every other opt-out, lift, replay, authorization, schema and page stays as it is",
+      "paths": [
+        "src/lib/flightDeck/permissions.ts",
+        "src/lib/flightDeck/prospects.ts",
+        "src/lib/flightDeck/protective.test.ts",
+        "src/lib/flightDeck/postgres/recovery.test.ts"
+      ]
     }
   ]
 }

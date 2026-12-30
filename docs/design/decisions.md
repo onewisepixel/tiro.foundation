@@ -987,3 +987,152 @@ The one baseline is the R12 capture (decision 63) at `550ddc720393d8bb03352cfa54
 - The rule that the person must have asked also applies to a founder's hold or a bounce, as today.
 
 The rest of R9, R6, R7, R10, R11 and every other finding stay separate. Gate G4 stays closed.
+
+## 2026-12-29 — Milestone 3.0 Phase 4: when a person is erased and their opt-out is kept, keep it as a record no earlier lift can end, proposed
+
+**Verdict. Proposed; pending founder acceptance.** The founder approved preparing this draft on December 29, 2026 at 07:09 (Houston time), and nothing more. Nothing is implemented. **Three separate steps come first:** the founder accepts this draft at its exact head; its merge into `main` is authorized; the implementation is then authorized separately. The risk is recorded under "Known limits" in the entry for decision 65, which left it open for a separate decision before Gate G4.
+
+**This closes one path, not every path.** It protects an opt-out kept during an erasure made after the change. It does not protect a repeated ordinary opt-out, or an erasure made before the change (see "Remaining hazards").
+
+| # | Decision | Status | Rationale | Conditions and open questions |
+| --- | --- | --- | --- | --- |
+| 66 | **When a founder erases a person and keeps the opt-out, always create a new all-contact suppression with its own id, even if an equivalent one is already in force. Its protective event is written before the erasure's, and the database commits both changes together or neither.** The required behaviour, failure cases, scope and acceptance criteria follow this table. Implementation only on the branch `phase-4/retained-opt-out-safeguard`, under the exception for decision 66 in `scripts/test/flight-deck-boundary.exceptions.json` | **Proposed: pending founder acceptance** | Today the erasure reuses the suppression already in force. A lift of that suppression, including one that recovery left waiting from before the erasure, then ends the only protection the person has. A lift acts on one id, so a record with a new id is out of its reach | Does not change who may lift, erase or recover, what a lift does, any page or wording, the schema, or the log format. Does not authorize real data, settings, staging, deployment or Gate G4. The implementation PR is separate, and its merge requires the founder's review of its exact head.<br><br>**For the founder to decide:** (1) whether to accept that more erasures will share an exact time with a suppression (see "Privacy"); (2) whether to adopt the precondition for real data that follows "Remaining hazards", which includes a separate decision on repeated ordinary opt-outs |
+
+**What the source establishes (read at `6b2d21f`)**
+
+- **Erasure reuses.** With "Keep an opt-out record", `eraseProspectRecord` calls `applySuppression` with scope `all`. If an all-contact suppression is in force for that address key, `applySuppression` returns it and adds nothing. The log then receives the erasure event only.
+- **The erasure event does not say whether an opt-out was kept,** or which one.
+- **Both lift buttons use the same function.** "Confirm lift again" and "Lift (only if they asked)" each call `liftSuppression` with one suppression id. The first also closes the reminder. The second needs no reminder, so the flaw does not depend on a recovery.
+- **Whether a suppression blocks contact is decided by address key, not id.** Any all-contact suppression in force for the key blocks everything. One surviving record is therefore enough.
+- **Two records for one key are already allowed.** Neither store has a unique rule on the key or the scope.
+- **The log already orders the two events.** `deriveProtective` lists new suppressions before erasures, and both are written before the commit. No change is needed there.
+- **Recovery replays an erasure as "do not keep".** The kept opt-out returns only through its own event. Today, in the reuse case, there is no such event.
+- **Ledger replay treats a recorded lift in two ways.** If the copy has that suppression in force, it stays in force and a reminder is opened. **If the copy has no such record, it is added as already lifted, with the lift time from the ledger, and no reminder is opened.** Recovery from the log differs: it adds the suppression in force, then asks a founder about the lift.
+
+**What was reproduced for this draft**
+
+In throwaway copies of `6b2d21f` outside the repository, with synthetic data, on the memory store, the local file store with its file log, and embedded PostgreSQL:
+
+1. A person opted out of all contact; a copy was taken; the opt-out was lifted; the copy was put back and verified. The old suppression was in force again, with a reminder waiting.
+2. The person was erased with the opt-out kept. No suppression was added, and only the erasure was logged.
+3. The old suppression was lifted, once by each route. **No suppression was left.** The same address then submitted the form again: a reply was allowed and an acknowledgement was queued.
+4. The order decided the result. A lift before the erasure left the person protected; a lift after it did not.
+
+The same script was run against a two-line prototype of this design. The old lift, by either route and in either order, left the new record in force. Each run passed 58 of 58 cases, with different expected results for the two versions. Six of the 58 apply only to the prototype, and check nothing on the unmodified code. On the prototype, the 89 existing tests in four Flight Deck test files, the 28 existing PostgreSQL tests and the type check also passed, unedited.
+
+**Not shown by this:** the server actions and pages in a browser, E2E, the census, the production rehearsal, a real S3 log or a provider's restore. The script called the functions that the two actions call. Two conditions were read in the source but not run: a ledger replay on a copy that has neither the old nor the retained record, and a failed first log write when no opt-out was in force. In the ledger case that was run, recovery had first put the old suppression back in force. The prototype is not the implementation and replaces no criterion below.
+
+**Required behaviour (decision 66)**
+
+1. An erasure that keeps the opt-out, for a person with an address, always adds one new suppression: a new id, scope `all`, basis `withdrawal`, in force from the time of the erasure. It does so whether or not other suppressions are in force.
+2. Every existing suppression, and every waiting reminder, stays exactly as it is. None is lifted, closed, merged or relabelled.
+3. The database commits the new suppression and the erasure together, or neither. **The log is not atomic in the same way:** its two events are separate durable writes, made one after the other before the commit, the suppression's first. If either write fails, the database commits nothing, but an event already written stays in the log.
+4. Lifting any other suppression, by either route, before, during or after the erasure, leaves the new one in force.
+5. Replay never creates a retained record of its own. It restores the one recorded, under its recorded id, once. Recovery from the log restores it in force. A ledger replay adds a missing record in the state the ledger gives: in force, or already lifted.
+6. An erasure without "Keep an opt-out record" adds no suppression, as today.
+7. Every other opt-out keeps today's behaviour, including reuse. This covers the relationship page, opt-out cases, stage changes, recovery and ledger replay.
+8. **A later lift of the retained record needs its own evidence.** The founder needs reliable, still-available evidence that the person asked, after the erasure, for that exact record to be lifted. A reminder for an earlier record, an earlier request, a new form submission or a new relationship is not such evidence. If the exact record is uncertain, it stays in force. This is guidance, as in decision 65; the software does not check evidence.
+
+*Expected form:* an optional last argument to `applySuppression` that skips the search for an existing record, passed only by `eraseProspectRecord`, and only when the opt-out is kept. The default is today's behaviour.
+
+**Failure cases (decision 66)**
+
+These rows were run on the prototype only with an earlier all-contact suppression involved, in most cases with its lift waiting. They are not evidence for a person with no earlier opt-out.
+
+| What happens | Log | Database | After recovery |
+| --- | --- | --- | --- |
+| The first event cannot be written | Nothing new | Unchanged: the person is not erased, and **no opt-out is recorded** | Nothing to replay. An earlier suppression, if any, stays as it was. **If there was none, the person has no opt-out.** The founder must try again. If the write timed out but did arrive, the next row applies |
+| The first event is written, the second is not | The new opt-out only | Unchanged, and locked as behind the log | The new opt-out is in force. **The person is not erased,** because no erasure was logged. Erasing again adds a second new record |
+| A crash after both events, before the commit | Both | Unchanged, and locked | Both are applied under their logged ids |
+| Another writer changes the person after both events are written (PostgreSQL) | Both | Rolled back, and locked | As above |
+| Recovery stops between the two events | Both | The opt-out is in force, the person is still present, and the database is still locked | The next run applies the erasure |
+| The erasure is submitted twice | One pair | One new record and one tombstone | The second submission is refused: "That record no longer exists." |
+| The erasure and an old lift run at the same time | Either order | The new record is in force | The same |
+
+In rows 2 to 4 the founder sees an error, and the notice may say that nothing was changed, although the log holds events that recovery will apply. That is how every protective action behaves today.
+
+**A failed erasure is not a kept opt-out.** In row 1, contact is refused only while the log cannot be reached. Once it can, a person with no earlier suppression may be contacted, as before the attempt. The founder must treat the erasure and the opt-out as not done, and try again until both succeed. In rows 2 to 5, contact is refused while the database is behind the log, and the new opt-out is in force after recovery.
+
+**Privacy (decision 66)**
+
+- No new field, link, address or hash value is stored. The new record repeats the keyed hash that the earlier one already holds. The erasure and the suppression do not name each other.
+- **They do share an exact time, and are next to each other in the log.** Someone who can read the database or the log could infer that they belong together, and so connect an erased relationship's opaque id to a keyed hash. This already happens for every kept erasure when no all-contact suppression is in force. It would now also happen when one is. Writing both in one transaction makes this unavoidable. An ordinary opt-out already leaves a similar trace: its audit entry names the relationship at the same time as the suppression.
+- If the founder does not accept this, decision 66 should not be implemented in this form.
+- A person may now have two or more suppression records after an erasure. How long each is kept remains a question for counsel (`docs/flight-deck/privacy-launch-gates.md` §3).
+
+**Alternatives considered**
+
+- *Close the waiting reminder at erasure.* Not enough: the lower button still ends the old record, and an older copy brings the reminder back.
+- *Refuse a lift if an erasure came later.* Without a link, the software cannot tell whose erasure it was. It would block every lift, or need the link this decision avoids.
+- *Mark the kept record.* This needs a schema and log change, and records that the person was erased.
+- *Add a new record for every opt-out.* This would also fix the repeated opt-out below, but it changes ordinary opt-outs. It needs its own decision.
+
+**Scope (decision 66): exactly four implementation files**
+
+| File | Boundary | Change |
+| --- | --- | --- |
+| `src/lib/flightDeck/permissions.ts` | Protected; exception `paths` | The optional argument to `applySuppression` |
+| `src/lib/flightDeck/prospects.ts` | Protected; exception `paths` | The one call in `eraseProspectRecord` |
+| `src/lib/flightDeck/protective.test.ts` | Protected; exception `paths` | New tests for the memory and file stores; existing tests unedited |
+| `src/lib/flightDeck/postgres/recovery.test.ts` | Protected; exception `paths` | New tests for PostgreSQL; existing tests unedited |
+
+CI already runs both test files.
+
+**The implementation must not modify:**
+- `liftSuppression`, `contactEligibility`, `activeSuppressions`, the scope rules, or who may lift, erase, recover or replay;
+- `recovery.ts`, `ledger.ts`, `protective.ts`, either store, migrations, types or schemas;
+- server actions, any page, message or stylesheet, including the R9 text (decision 65), the lower panel and the public site;
+- E2E, the census, the rehearsal, the boundary checker or any other test;
+- workflows, dependencies, documents, committed evidence, deployment, staging, data or settings.
+
+**Acceptance criteria for the implementation PR**
+
+*Tests, on the memory store, the file store with its file log, and PostgreSQL:*
+- **The flaw.** The sequence under "What was reproduced" is run with each lift. The new record stays in force, the same address stays blocked, and no acknowledgement is queued. The test fails on the base.
+- **Events.** A kept erasure with an equivalent suppression in force logs exactly two events, the opt-out first, with a new id. The field names of both events are unchanged. The chain verifies.
+- **Restore.** From a copy older than everything, the person is not brought back, the old suppression waits for confirmation, and the retained one is in force. A second recovery changes nothing. The old lift can still be confirmed, and leaves the retained record in force.
+- **Failures.** Every row of the table above, with the state before and after recovery. The conflicting writer is tested on PostgreSQL.
+- **First write fails, no earlier opt-out.** The founder's request fails with an error. The person is still present, with no suppression, no erasure and no new event. Once the log can be reached, they are not treated as opted out. A second attempt erases them and leaves one retained record.
+- **Concurrency.** Several submissions of one erasure give one record and one tombstone. An erasure and an old lift at the same time leave the new record in force, whichever is first.
+- **Ledger, old record in force in the copy.** The copy has no log. The ledger shows the old suppression as lifted and the retained one in force. Replaying it twice restores the retained record once, adds no other suppression, and leaves the old lift waiting.
+- **Ledger, neither record in the copy.** Again with no log, and the same ledger replayed twice: the old suppression is added as already lifted, with its recorded time and no reminder. The retained record is added once, **in force**. The person is erased, and the same address is still blocked.
+- **Same address again.** A new relationship with that address is still blocked. A second kept erasure adds another record. Each record needs its own lift.
+- **Its own lift.** Lifting the retained record works, by its id only. After recovery from the log, that lift waits for confirmation, under that id.
+- **No change elsewhere.** An erasure without keeping adds no suppression. An operator and a reviewer are refused. A repeated ordinary opt-out still adds nothing: this test records the remaining hazard and does not approve it.
+
+*In the local demo, on the file store and on PostgreSQL, by ordinary actions in a browser:*
+- The flaw is shown on the base and the protection on the implementation, once with "Confirm lift again" and once with the lower button. The scripts and results stay outside the repository.
+
+*Unchanged behaviour, and verification at the exact head SHA:*
+- All existing unit and PostgreSQL tests pass, unedited.
+- E2E passes on both stores with the same 83 checks, and the census matches the baseline exactly on both.
+- The rehearsal's 46 checks pass with the same names, with `REHEARSAL_OUT` outside the repository.
+- The scope diff shows the four files and no others. Boundary enforcement passes, and the boundary and census self-tests pass (132 of 132).
+- The required checks pass on Linux. Any Windows unit-test failure is explained against the base. Lint reports no new warning.
+
+**The exception.** It names the one branch and the four paths, with no wildcard and no structural exception, and leaves the existing exceptions unchanged. All four files are protected, so the checker rejects the change without it. The checker reads exceptions from the merge base, so it has no effect until it is on `main`.
+
+**Remaining hazards, not fixed by decision 66**
+
+- **A repeated ordinary opt-out is still lost.** If a person opts out again while an old suppression waits for a lift, no record or event is added. Confirming the old lift then ends their protection. This was reproduced on all three stores, before and after the prototype. It also applies to a retained record if its own lift is waiting. **It needs its own decision before any real data or G4.** Until then the text from decision 65 is the only safeguard.
+- **Erasures made before the change stay exposed.** Their logs, copies and ledgers do not show which suppression was the one kept, and the audit entry does not name it. They cannot be classified or repaired by software, and replaying them under the new code does not add a record.
+- **A ledger alone can restore an older erasure with no protection.** If the reused suppression was later lifted, and the copy has no record of it, ledger replay adds it as already lifted. No reminder is opened, and unless another suppression exists, nothing is in force. If the ledger shows it in force, it returns in force, but a lift can still end it. Decision 66 does not change `ledger.ts` and fixes neither case.
+- **The lower panel does not show ids.** The old and retained records can look the same there, down to the day. The retained record is safe from a lift of the old id, but not from a founder who presses the wrong row's button. When unsure, lift neither.
+- **Only the current address is kept.** If the address was changed before the erasure, the earlier address still depends on its earlier suppression. If the relationship has no address, nothing is kept, although the audit entry says "suppression-kept".
+- **The ledger alone can miss it.** If the log is lost, a retained record made after the last ledger export must be entered again by hand, as for any opt-out today.
+- **The basis is always `withdrawal`,** as today, even where the earlier suppression was a founder's hold or a complaint. The earlier record keeps its own basis.
+- **A clock that is behind can add an extra record.** If recovery runs on a machine whose clock is earlier than a logged opt-out, replay adds one more suppression that is not in the log. This happens today, for any opt-out. It adds protection, but the extra record needs its own lift.
+- The "active" count on Health counts records, not people, so it rises by one for each kept erasure.
+
+**Precondition for real data and Gate G4 (decision 66)**
+
+The intended workflow is synthetic-only until G4. That is a rule for our work, not proof of what any external system holds: none was inspected for this draft. **All of the following come before any real data is entered and before G4:**
+
+1. Decision 66 is implemented, merged and running in the environment that will hold real data.
+2. The separate decision on repeated ordinary opt-outs is made, and whatever it requires is in place.
+3. **After both,** a new real database and a new durable log are created, and both are verified to be empty before first use.
+4. No older snapshot, ledger, log or other data is imported into them, and the application is not rolled back to code from before steps 1 and 2. Running older code brings the flaw back for erasures made while it runs.
+
+An exception to step 4 needs its own governance decision first, and that decision must fail closed: every all-contact suppression from older code is treated as possibly the only one kept, and is not lifted because of a reminder. This entry authorizes none of these steps, and no inspection, provisioning, data or settings change.
+
+Decision 65 and every other finding stay as they are. Gate G4 stays closed.
