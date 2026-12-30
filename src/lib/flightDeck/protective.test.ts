@@ -1,12 +1,12 @@
 // Flight Deck 0.2.1: protective events, the recovery gate, and launch-gate
 // attribution. In-process stores; the Postgres versions are in
 // postgres/recovery.test.ts and the S3 adapter in s3Sink.test.ts.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { roleChangeReducesAccess, SYSTEM } from "./access";
+import { AccessDenied, roleChangeReducesAccess, SYSTEM } from "./access";
 import { FormTokens, InMemoryRateLimiter } from "./abuse";
 import { decide, GateError, payloadFor, submitForReview } from "./approvals";
 import { PRIVACY_NOTICE_VERSION } from "./config";
@@ -16,16 +16,17 @@ import { approveGate, signGate, verifyGate, type GateApproval } from "./gates";
 import { DEMO_IDENTITIES } from "./identities";
 import { MemoryIdentityStore, type SessionActor } from "./identity";
 import { processInterest, recordInterest } from "./intake";
-import { liftSuppression } from "./permissions";
+import { ERROR_TEXT } from "./messages";
+import { contactEligibility, liftSuppression } from "./permissions";
 import { chainEvents, EMPTY_HEAD, LocalFileProtectiveSink, MemoryProtectiveSink, SinkUnavailable, verifyChain, type ProtectiveEvent } from "./protective";
 import { eraseProspect, withdraw } from "./prospects";
 import { DisabledEmailProvider, DisabledSocialPublisher, type EmailMessage, type EmailProvider, type ProviderResult } from "./providers";
 import { buildLedger, replayLedger } from "./ledger";
 import { checkRecovery, markRestored, reconcile } from "./recovery";
-import { MemoryOperationsStore, ProtectiveWriteFailed, type OpsState, type OpsTx } from "./store";
+import { LocalFileOperationsStore, MemoryOperationsStore, ProtectiveWriteFailed, StoreError, type OpsState, type OpsTx } from "./store";
 import { runWorkerTick } from "./worker";
 
-const [FOUNDER, OPERATOR] = DEMO_IDENTITIES;
+const [FOUNDER, OPERATOR, REVIEWER] = DEMO_IDENTITIES;
 const T0 = Date.parse("2026-10-18T09:00:00.000Z");
 
 class CountingProvider implements EmailProvider {
@@ -425,3 +426,397 @@ test("restore fence: an in-process copy older than the last healthy run is locke
   assert.equal((await checkRecovery(restored)).ok, true);
   assert.equal(await restored.restoreFence(), 3);
 });
+
+// ---------- Decision 66: an erasure that keeps the opt-out leaves a record of its own ----------
+//
+// Each case runs on the memory store and on the file store with its file
+// log. The PostgreSQL versions are in postgres/recovery.test.ts.
+
+const keptDir = fs.mkdtempSync(path.join(os.tmpdir(), "fd-kept-"));
+after(() => fs.rmSync(keptDir, { recursive: true, force: true }));
+let keptFiles = 0;
+
+type KeptStore = MemoryOperationsStore | LocalFileOperationsStore;
+type AppendHook = (e: ProtectiveEvent) => void;
+
+function keptWorld(kind: "memory" | "local-file") {
+  let now = T0;
+  // Every transaction has its own time, so a shared time means one transaction.
+  const clock = () => new Date((now += 1000));
+  const sink = kind === "memory" ? new MemoryProtectiveSink() : new LocalFileProtectiveSink(path.join(keptDir, `log-${++keptFiles}`));
+  // beforeWrite: the write never arrives. afterWrite: it arrives, but is reported as failed.
+  const hook: { beforeWrite?: AppendHook; afterWrite?: AppendHook } = {};
+  const append = sink.append.bind(sink);
+  sink.append = async (e) => {
+    hook.beforeWrite?.(e);
+    await append(e);
+    hook.afterWrite?.(e);
+  };
+  const open = (state?: OpsState, withLog = true): KeptStore => {
+    const opts = withLog ? { sink, requireJournal: true } : {};
+    if (kind === "memory") {
+      return new MemoryOperationsStore(clock, structuredClone(state), opts);
+    }
+    const file = path.join(keptDir, `store-${++keptFiles}.json`);
+    if (state) {
+      fs.writeFileSync(file, JSON.stringify(state));
+    }
+    return new LocalFileOperationsStore(file, clock, opts);
+  };
+  const copy = (s: KeptStore): OpsState => (s instanceof MemoryOperationsStore ? s.snapshot() : (JSON.parse(fs.readFileSync(s.filePath, "utf8")) as OpsState));
+  return { sink, hook, open, copy, store: open(), log: () => sink.listAfter(0, 1000) };
+}
+
+const logDown = () => {
+  throw new SinkUnavailable();
+};
+const samePerson = (s: KeptStore) => s.transaction((tx) => person(tx, 1));
+const optOutAll = (s: KeptStore, id: string) => s.transaction((tx) => withdraw(tx, FOUNDER, id, "all"));
+const eraseKeeping = (s: KeptStore, id: string) => s.transaction((tx) => eraseProspect(tx, FOUNDER, id, true));
+const present = (s: KeptStore, id: string) => s.read((tx) => tx.get("prospects", id) !== null);
+const tombstones = (s: KeptStore) => s.read((tx) => tx.list("erasures").length);
+const suppressionRows = (s: KeptStore) => s.read((tx) => tx.list("suppressions"));
+const inForce = async (s: KeptStore) => (await suppressionRows(s)).filter((x) => !x.liftedAt).map((x) => x.id).sort();
+const liftReminders = (s: KeptStore) => s.read((tx) => tx.list("tasks", (t) => (t.dedupeKey ?? "").startsWith("lift-confirm:")));
+const waitingLifts = async (s: KeptStore) => (await liftReminders(s)).filter((t) => t.status === "open").map((t) => t.dedupeKey!.slice("lift-confirm:".length)).sort();
+const eventKinds = (events: ProtectiveEvent[]) => events.map((e) => e.body.kind);
+
+// The two lift buttons on Health, as their server actions run them.
+const lowerPanelLift = (s: KeptStore, id: string) => s.transaction((tx) => void liftSuppression(tx, FOUNDER, id));
+const confirmLiftAgain = (s: KeptStore, id: string) =>
+  s.transaction((tx) => {
+    liftSuppression(tx, FOUNDER, id);
+    for (const t of tx.list("tasks", (t) => t.dedupeKey === `lift-confirm:${id}` && t.status === "open")) {
+      tx.update("tasks", t.id, t.version, { status: "done", resolution: "Lift confirmed by the founder after recovery." });
+    }
+  });
+const LIFTS = [
+  ["Confirm lift again", confirmLiftAgain, 0],
+  ["the lower panel", lowerPanelLift, 1],
+] as const;
+
+// The same address submits the form again: is anything allowed or queued?
+async function writesAgain(s: KeptStore) {
+  const id = await samePerson(s);
+  return s.read((tx) => {
+    const p = tx.require("prospects", id);
+    const reply = contactEligibility(tx, p, "reply");
+    return { id, reply: reply.ok ? "allowed" : reply.reason, queued: tx.list("jobs", (j) => j.status === "queued").length };
+  });
+}
+
+// An opt-out, a copy, a lift, and the copy put back and verified: the old
+// opt-out is in force again and its lift waits for a founder.
+async function waitingLift(kind: "memory" | "local-file") {
+  const w = keptWorld(kind);
+  const id = await samePerson(w.store);
+  const beforeOptOut = w.copy(w.store);
+  await optOutAll(w.store, id);
+  const [old] = await inForce(w.store);
+  const beforeLift = w.copy(w.store);
+  await lowerPanelLift(w.store, old);
+  assert.deepEqual(await inForce(w.store), []);
+  const r = w.open(beforeLift);
+  assert.equal((await checkRecovery(r)).ok, false);
+  assert.equal((await reconcile(r, FOUNDER)).ok, true);
+  assert.deepEqual([await inForce(r), await waitingLifts(r)], [[old], [old]]);
+  return { w, r, id, old, beforeOptOut, beforeLift, seq: (await w.log()).length };
+}
+
+for (const kind of ["memory", "local-file"] as const) {
+  const kept = (name: string, fn: () => Promise<void>) => test(`kept erasure [${kind}]: ${name}`, fn);
+
+  for (const [button, lift, remindersLeft] of LIFTS) {
+    kept(`the old lift, by ${button}, cannot end the retained opt-out`, async () => {
+      const { w, r, id, old } = await waitingLift(kind);
+      const rowBefore = await r.read((tx) => tx.require("suppressions", old));
+      const remindersBefore = await liftReminders(r);
+      await eraseKeeping(r, id);
+      assert.deepEqual(await r.read((tx) => tx.require("suppressions", old)), rowBefore, "the old record is untouched");
+      assert.deepEqual(await liftReminders(r), remindersBefore, "and so is its reminder");
+      const added = (await inForce(r)).filter((x) => x !== old);
+      assert.equal(added.length, 1, "one new record, although an equivalent one was in force");
+
+      await lift(r, old);
+      assert.deepEqual(await inForce(r), added, "the retained record is still in force");
+      assert.equal((await waitingLifts(r)).length, remindersLeft);
+      // The same result after a process restart.
+      const reopened = w.open(w.copy(r));
+      assert.equal((await checkRecovery(reopened)).ok, true);
+      const again = await writesAgain(reopened);
+      assert.notEqual(again.id, id, "a new relationship");
+      assert.deepEqual([again.reply, again.queued], ["suppressed", 0]);
+    });
+
+    kept(`a lift made first, by ${button}, leaves the retained opt-out in force too`, async () => {
+      const { r, id, old } = await waitingLift(kind);
+      await lift(r, old);
+      await eraseKeeping(r, id);
+      const left = await inForce(r);
+      assert.equal(left.length, 1);
+      assert.notEqual(left[0], old);
+      assert.equal((await writesAgain(r)).reply, "suppressed");
+    });
+  }
+
+  kept("exactly two events, the opt-out first, under a new id and with unchanged fields", async () => {
+    const { w, r, id, old, seq } = await waitingLift(kind);
+    await eraseKeeping(r, id);
+    const log = await w.log();
+    const [sup, ers, ...more] = log.slice(seq).map((e) => e.body);
+    assert.equal(more.length, 0);
+    assert.ok(sup.kind === "suppression-added" && ers.kind === "erasure");
+    assert.deepEqual(Object.keys(sup).sort(), ["actorId", "at", "basis", "effectiveAt", "emailKey", "id", "kind", "scope", "suppressionId", "synthetic"]);
+    assert.deepEqual(Object.keys(ers).sort(), ["actorId", "at", "erasedAt", "erasureId", "id", "kind", "prospectId", "synthetic"]);
+    assert.notEqual(sup.suppressionId, old);
+    const s = await r.read((tx) => ({ old: tx.require("suppressions", old), row: tx.require("suppressions", sup.suppressionId), tomb: tx.list("erasures") }));
+    assert.deepEqual([sup.scope, sup.basis, sup.actorId, sup.emailKey], ["all", "withdrawal", FOUNDER.id, s.old.emailKey]);
+    assert.deepEqual([s.row.scope, s.row.basis, s.row.emailKey, s.row.effectiveAt, s.row.liftedAt], ["all", "withdrawal", s.old.emailKey, sup.effectiveAt, null]);
+    assert.deepEqual([ers.prospectId, ers.erasureId, ers.actorId], [id, s.tomb[0].id, FOUNDER.id]);
+    assert.equal(sup.effectiveAt, ers.erasedAt, "in force from the time of the erasure");
+    assert.deepEqual(verifyChain(EMPTY_HEAD, log), await r.protectiveHead());
+  });
+
+  kept("a copy older than everything: not brought back, the old lift waits, the retained opt-out is in force; a second recovery changes nothing", async () => {
+    const { w, r, id, old, beforeOptOut } = await waitingLift(kind);
+    await eraseKeeping(r, id);
+    const [retained] = (await inForce(r)).filter((x) => x !== old);
+    const c = w.open(beforeOptOut);
+    assert.equal(await present(c, id), true);
+    const report = await reconcile(c, FOUNDER);
+    assert.deepEqual([report.ok, report.pendingLifts], [true, [old]]);
+    assert.equal(await present(c, id), false);
+    assert.deepEqual(await inForce(c), [old, retained].sort(), "each under its logged id");
+    assert.deepEqual(await waitingLifts(c), [old]);
+    const [rows, tasks] = [await suppressionRows(c), await liftReminders(c)];
+    const second = await reconcile(c, FOUNDER);
+    assert.deepEqual([second.ok, second.applied], [true, 0]);
+    assert.deepEqual([await suppressionRows(c), await liftReminders(c), await tombstones(c)], [rows, tasks, 1]);
+    await confirmLiftAgain(c, old);
+    assert.deepEqual(await inForce(c), [retained]);
+    assert.equal((await writesAgain(c)).reply, "suppressed");
+  });
+
+  kept("the first event cannot be written: nothing changes, and the earlier opt-out stays as it was", async () => {
+    const { w, r, id, old, seq } = await waitingLift(kind);
+    const state = w.copy(r);
+    w.hook.beforeWrite = logDown;
+    await assert.rejects(eraseKeeping(r, id), ProtectiveWriteFailed);
+    w.hook.beforeWrite = undefined;
+    assert.deepEqual(w.copy(r), state);
+    assert.equal((await w.log()).length, seq);
+    assert.equal((await checkRecovery(r)).ok, true);
+    assert.equal((await reconcile(r, FOUNDER)).applied, 0, "nothing to replay");
+    assert.deepEqual(await inForce(r), [old]);
+    assert.equal(await present(r, id), true);
+  });
+
+  kept("the first event cannot be written and there was no opt-out: the person has none until a second attempt succeeds", async () => {
+    const w = keptWorld(kind);
+    const id = await samePerson(w.store);
+    const listAfter = w.sink.listAfter;
+    w.hook.beforeWrite = logDown;
+    w.sink.listAfter = async () => logDown();
+    await assert.rejects(eraseKeeping(w.store, id), (e) => e instanceof ProtectiveWriteFailed && e.code === "protective-log-unavailable");
+    const unreachable = await checkRecovery(w.store);
+    assert.equal(!unreachable.ok && unreachable.reason, "sink-unavailable", "contact is refused while the log cannot be reached");
+
+    w.hook.beforeWrite = undefined;
+    w.sink.listAfter = listAfter;
+    assert.deepEqual([await present(w.store, id), await suppressionRows(w.store), await tombstones(w.store), await w.log()], [true, [], 0, []]);
+    assert.equal((await checkRecovery(w.store)).ok, true);
+    const reply = await w.store.read((tx) => contactEligibility(tx, tx.require("prospects", id), "reply"));
+    assert.equal(reply.ok, true, "a failed erasure is not an opt-out");
+
+    await eraseKeeping(w.store, id);
+    assert.deepEqual([await present(w.store, id), (await inForce(w.store)).length, await tombstones(w.store)], [false, 1, 1]);
+    assert.deepEqual(eventKinds(await w.log()), ["suppression-added", "erasure"]);
+  });
+
+  for (const [what, arm] of [
+    ["the second event cannot be written", (h) => { h.beforeWrite = (e) => { if (e.body.kind === "erasure") logDown(); }; }],
+    ["the first event arrives but is reported as failed", (h) => { h.afterWrite = logDown; }],
+  ] as [string, (h: ReturnType<typeof keptWorld>["hook"]) => void][]) {
+    kept(`${what}: recovery adds the opt-out, never the erasure; erasing again adds a second record`, async () => {
+      const { w, r, id, old, seq } = await waitingLift(kind);
+      arm(w.hook);
+      await assert.rejects(eraseKeeping(r, id), ProtectiveWriteFailed);
+      w.hook.beforeWrite = w.hook.afterWrite = undefined;
+      const added = (await w.log()).slice(seq);
+      assert.deepEqual(eventKinds(added), ["suppression-added"]);
+      assert.deepEqual([await inForce(r), await present(r, id), await tombstones(r)], [[old], true, 0], "the database is unchanged");
+      const behind = await checkRecovery(r);
+      assert.equal(!behind.ok && behind.reason, "journal-ahead");
+
+      assert.equal((await reconcile(r, FOUNDER)).ok, true);
+      const first = added[0].body.kind === "suppression-added" ? added[0].body.suppressionId : "";
+      assert.deepEqual(await inForce(r), [old, first].sort());
+      assert.deepEqual([await present(r, id), await tombstones(r)], [true, 0], "no erasure was logged, so none is applied");
+      await eraseKeeping(r, id);
+      await confirmLiftAgain(r, old);
+      const left = await inForce(r);
+      assert.equal(left.length, 2, "one from each attempt");
+      assert.ok(left.includes(first));
+      verifyChain(EMPTY_HEAD, await w.log());
+    });
+  }
+
+  kept("a crash after both events, before the commit: recovery applies both under their logged ids", async () => {
+    const { w, r, id, old, seq } = await waitingLift(kind);
+    r.failNextCommitAfterLog = true;
+    await assert.rejects(eraseKeeping(r, id), /simulated crash/);
+    assert.deepEqual([await inForce(r), await present(r, id), await tombstones(r)], [[old], true, 0]);
+    assert.equal((await checkRecovery(r)).ok, false);
+    const [sup, ers] = (await w.log()).slice(seq).map((e) => e.body);
+    assert.ok(sup.kind === "suppression-added" && ers.kind === "erasure");
+    assert.equal((await reconcile(r, FOUNDER)).ok, true);
+    assert.deepEqual(await inForce(r), [old, sup.suppressionId].sort());
+    assert.equal(await present(r, id), false);
+    assert.deepEqual((await r.read((tx) => tx.list("erasures"))).map((e) => e.id), [ers.erasureId]);
+    await confirmLiftAgain(r, old);
+    assert.deepEqual(await inForce(r), [sup.suppressionId]);
+  });
+
+  kept("recovery stops between the two events: opted out, still present, still locked; the next run applies the erasure", async () => {
+    const { w, r, id, old, seq, beforeOptOut } = await waitingLift(kind);
+    await eraseKeeping(r, id);
+    const both = await inForce(r);
+    const c = w.open(beforeOptOut);
+    assert.equal((await reconcile(c, FOUNDER, { failAfter: seq + 1 })).interrupted, true);
+    assert.deepEqual([await inForce(c), await present(c, id), (await checkRecovery(c)).ok], [both, true, false]);
+    const next = await reconcile(c, FOUNDER);
+    assert.deepEqual([next.ok, next.applied], [true, 1]);
+    assert.deepEqual([await inForce(c), await present(c, id), await tombstones(c)], [both, false, 1]);
+    assert.ok(both.includes(old) && both.length === 2);
+  });
+
+  kept("one erasure submitted five times at once: one record, one tombstone, one pair of events", async () => {
+    const { w, r, id, old, seq } = await waitingLift(kind);
+    const results = await Promise.allSettled(Array.from({ length: 5 }, () => eraseKeeping(r, id)));
+    const refused = results.flatMap((x) => (x.status === "rejected" ? [x.reason] : []));
+    assert.equal(refused.length, 4);
+    assert.ok(refused.every((e) => e instanceof StoreError && e.code === "not-found"));
+    assert.equal(ERROR_TEXT["not-found"], "That record no longer exists.");
+    assert.equal((await inForce(r)).filter((x) => x !== old).length, 1);
+    assert.equal(await tombstones(r), 1);
+    assert.deepEqual(eventKinds((await w.log()).slice(seq)), ["suppression-added", "erasure"]);
+    assert.equal((await checkRecovery(r)).ok, true);
+  });
+
+  kept("an erasure and the old lift at once: the retained opt-out is in force, whichever is first", async () => {
+    for (const [, lift] of LIFTS) {
+      for (const liftFirst of [true, false]) {
+        const { w, r, id, old, seq } = await waitingLift(kind);
+        await Promise.all(liftFirst ? [lift(r, old), eraseKeeping(r, id)] : [eraseKeeping(r, id), lift(r, old)]);
+        assert.deepEqual(eventKinds((await w.log()).slice(seq)), liftFirst ? ["suppression-lifted", "suppression-added", "erasure"] : ["suppression-added", "erasure", "suppression-lifted"]);
+        const left = await inForce(r);
+        assert.equal(left.length, 1);
+        assert.notEqual(left[0], old);
+      }
+    }
+  });
+
+  kept("ledger replay, the old opt-out in force in the copy: the retained one is restored once and the old lift waits", async () => {
+    const { w, r, id, old, beforeLift } = await waitingLift(kind);
+    await eraseKeeping(r, id);
+    await confirmLiftAgain(r, old);
+    const [retained] = await inForce(r);
+    const ledger = await r.read((tx) => buildLedger(tx));
+    assert.deepEqual(ledger.suppressions.map((s) => [s.id, s.liftedAt !== null]).sort(), [[old, true], [retained, false]].sort());
+
+    const c = w.open(beforeLift, false);
+    assert.deepEqual([await inForce(c), await present(c, id)], [[old], true]);
+    const once = await c.transaction((tx) => replayLedger(tx, FOUNDER, ledger));
+    const twice = await c.transaction((tx) => replayLedger(tx, FOUNDER, ledger));
+    assert.deepEqual(once, { erased: 1, suppressionsRestored: 1, liftsToConfirm: 1 });
+    assert.deepEqual(twice, { erased: 0, suppressionsRestored: 0, liftsToConfirm: 0 });
+    assert.deepEqual((await suppressionRows(c)).map((s) => s.id).sort(), [old, retained].sort());
+    assert.deepEqual([await inForce(c), await waitingLifts(c), await present(c, id)], [[old, retained].sort(), [old], false]);
+    await confirmLiftAgain(c, old);
+    assert.deepEqual(await inForce(c), [retained]);
+    assert.equal((await writesAgain(c)).reply, "suppressed");
+  });
+
+  kept("ledger replay, neither opt-out in the copy: the old one is added as already lifted, the retained one in force", async () => {
+    const { w, r, id, old, beforeOptOut } = await waitingLift(kind);
+    await eraseKeeping(r, id);
+    await confirmLiftAgain(r, old);
+    const [retained] = await inForce(r);
+    const ledger = await r.read((tx) => buildLedger(tx));
+    const liftedAt = ledger.suppressions.find((s) => s.id === old)?.liftedAt;
+    assert.ok(liftedAt);
+
+    const c = w.open(beforeOptOut, false);
+    assert.deepEqual([await suppressionRows(c), await present(c, id)], [[], true]);
+    const once = await c.transaction((tx) => replayLedger(tx, FOUNDER, ledger));
+    const twice = await c.transaction((tx) => replayLedger(tx, FOUNDER, ledger));
+    assert.deepEqual(once, { erased: 1, suppressionsRestored: 2, liftsToConfirm: 0 });
+    assert.deepEqual(twice, { erased: 0, suppressionsRestored: 0, liftsToConfirm: 0 });
+    assert.deepEqual((await suppressionRows(c)).map((s) => [s.id, s.liftedAt]).sort(), [[old, liftedAt], [retained, null]].sort());
+    assert.deepEqual([await liftReminders(c), await present(c, id)], [[], false]);
+    const again = await writesAgain(c);
+    assert.deepEqual([again.reply, again.queued], ["suppressed", 0]);
+  });
+
+  kept("the same address again: still blocked; a second kept erasure adds another record, and each needs its own lift", async () => {
+    const { r, id, old } = await waitingLift(kind);
+    await eraseKeeping(r, id);
+    const again = await writesAgain(r);
+    assert.equal(again.reply, "suppressed");
+    await eraseKeeping(r, again.id);
+    const all = await inForce(r);
+    assert.equal(all.length, 3);
+    for (const [i, s] of [old, ...all.filter((x) => x !== old)].entries()) {
+      assert.equal((await writesAgain(r)).reply, "suppressed", `${3 - i} still in force`);
+      await lowerPanelLift(r, s);
+      assert.equal((await inForce(r)).length, 2 - i, "that one only");
+    }
+  });
+
+  kept("its own lift ends it, by its id only; after recovery that lift waits under that id", async () => {
+    const { w, r, id, old, beforeOptOut } = await waitingLift(kind);
+    await eraseKeeping(r, id);
+    const [retained] = (await inForce(r)).filter((x) => x !== old);
+    await lowerPanelLift(r, retained);
+    assert.deepEqual(await inForce(r), [old]);
+    const last = (await w.log()).at(-1)!.body;
+    assert.ok(last.kind === "suppression-lifted" && last.suppressionId === retained);
+    const c = w.open(beforeOptOut);
+    const report = await reconcile(c, FOUNDER);
+    assert.deepEqual([report.ok, report.pendingLifts.sort()], [true, [old, retained].sort()]);
+    assert.deepEqual([await inForce(c), await waitingLifts(c)], [[old, retained].sort(), [old, retained].sort()]);
+    await confirmLiftAgain(c, retained);
+    assert.deepEqual([await inForce(c), await waitingLifts(c)], [[old], [old]]);
+  });
+
+  kept("an erasure without keeping adds no opt-out, with or without one in force", async () => {
+    const { w, r, id, old, seq } = await waitingLift(kind);
+    await r.transaction((tx) => eraseProspect(tx, FOUNDER, id, false));
+    assert.deepEqual([eventKinds((await w.log()).slice(seq)), await inForce(r)], [["erasure"], [old]]);
+    const fresh = keptWorld(kind);
+    const other = await samePerson(fresh.store);
+    await fresh.store.transaction((tx) => eraseProspect(tx, FOUNDER, other, false));
+    assert.deepEqual([eventKinds(await fresh.log()), await suppressionRows(fresh.store)], [["erasure"], []]);
+  });
+
+  kept("an operator, a reviewer and the scheduled worker are refused, and nothing changes", async () => {
+    const { w, r, id, seq } = await waitingLift(kind);
+    const state = w.copy(r);
+    for (const actor of [OPERATOR, REVIEWER, SYSTEM]) {
+      for (const keep of [true, false]) {
+        await assert.rejects(r.transaction((tx) => eraseProspect(tx, actor, id, keep)), (e) => e instanceof AccessDenied && e.capability === "delete-records");
+      }
+    }
+    assert.deepEqual([w.copy(r), (await w.log()).length], [state, seq]);
+  });
+
+  // Records a hazard that decision 66 leaves open; it does not approve it. A
+  // repeated ordinary opt-out needs its own decision before any real data.
+  kept("REMAINING HAZARD: a repeated ordinary opt-out still adds nothing, so the old lift ends it", async () => {
+    const { w, r, id, old, seq } = await waitingLift(kind);
+    await optOutAll(r, id);
+    assert.deepEqual([(await w.log()).length, (await suppressionRows(r)).map((s) => s.id)], [seq, [old]]);
+    await confirmLiftAgain(r, old);
+    assert.deepEqual(await inForce(r), []);
+  });
+}

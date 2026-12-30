@@ -352,7 +352,7 @@ export function eraseProspect(tx: OpsTx, actor: Actor, prospectId: string, keepS
 export function eraseProspectRecord(tx: OpsTx, actor: Actor, prospectId: string, keepSuppression: boolean, erasureId: string | null) {
   const p = tx.require("prospects", prospectId);
   if (keepSuppression && p.emailKey) {
-    applySuppression(tx, actor, p.emailKey, "all", "withdrawal");
+    applySuppression(tx, actor, p.emailKey, "all", "withdrawal", { separateRecord: true });
   }
   for (const i of tx.list("interactions", (i) => i.prospectId === p.id)) {
     tx.remove("interactions", i.id);
