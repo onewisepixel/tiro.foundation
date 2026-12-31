@@ -82,6 +82,17 @@
         "src/lib/flightDeck/protective.test.ts",
         "src/lib/flightDeck/postgres/recovery.test.ts"
       ]
+    },
+    {
+      "branch": "phase-4/repeated-opt-out-safeguard",
+      "decision": 67,
+      "reason": "Keep a repeated opt-out that no earlier lift can end: every opt-out recorded through withdraw (today: relationship page, opt-out case, stage change to Withdrawn or Suppressed) adds a new suppression with its own id and protective event, in the same transaction; no new caller; the erasure from decision 66, every lift, replay, authorization, schema and page stays as it is",
+      "paths": [
+        "src/lib/flightDeck/prospects.ts",
+        "src/lib/flightDeck/permissions.ts",
+        "src/lib/flightDeck/protective.test.ts",
+        "src/lib/flightDeck/postgres/recovery.test.ts"
+      ]
     }
   ]
 }
