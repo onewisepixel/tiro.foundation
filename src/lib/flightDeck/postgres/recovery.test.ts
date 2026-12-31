@@ -803,8 +803,51 @@ test("kept erasure: no change elsewhere: other roles are refused, and an erasure
   assert.deepEqual([eventKinds(w.log().slice(seq)), await inForce(r), await present(r, id)], [["erasure"], [old], false]);
 });
 
+// testDb keeps every pool until the file ends, and pg keeps an idle connection
+// for 10 seconds, so on a fast machine these tests together would use up the
+// server's 100 connections. Each closes every pool it opened, for a database or
+// a clone, whether it passes or fails; one that starts again in a loop also
+// calls closePools between rounds.
+type Pool = import("pg").Pool;
+function closingTest(name: string, run: (closePools: () => Promise<void>) => Promise<void>) {
+  test(name, async (t) => {
+    const shared = server;
+    const opened: Pool[] = [];
+    const own = <T extends { pool: Pool }>(db: T) => {
+      opened.push(db.pool);
+      return db;
+    };
+    const closePools = async () => void (await Promise.all(opened.splice(0).map(closePool)));
+    t.after(
+      async () => {
+        server = shared;
+        await closePools();
+      },
+      { timeout: 30_000 },
+    );
+    server = { ...shared, newDatabase: async (opts) => own(await shared.newDatabase(opts)), cloneDatabase: async (from) => own(await shared.cloneDatabase(from)) };
+    await run(closePools);
+  });
+}
+// pool.end() returns before its connections have closed; this waits for them.
+async function closePool(pool: Pool) {
+  let open = pool.totalCount;
+  const allClosed = new Promise<void>((resolve) => {
+    if (!open) {
+      resolve();
+    }
+    pool.on("remove", () => {
+      if (--open === 0) {
+        resolve();
+      }
+    });
+  });
+  await pool.end();
+  await allClosed;
+}
+
 // Decision 66 recorded this as its remaining hazard; decision 67 closes it.
-test("a repeated ordinary opt-out adds its own record too, so the old lift leaves it in force", async () => {
+closingTest("a repeated ordinary opt-out adds its own record too, so the old lift leaves it in force", async () => {
   const { w, r, id, old, seq } = await waitingLift();
   await optOutAll(r, id);
   assert.deepEqual(eventKinds(w.log().slice(seq)), ["suppression-added"]);
@@ -900,7 +943,7 @@ async function ownRecord(w: Awaited<ReturnType<typeof keptWorld>>, s: Operations
 
 for (const { name, scope, basis, act, from } of ACTIONS) {
   for (const [button, lift, remindersLeft] of LIFTS) {
-    test(`repeated opt-out: ${name}, while an old lift waits: that lift, by ${button}, cannot end it`, async () => {
+    closingTest(`repeated opt-out: ${name}, while an old lift waits: that lift, by ${button}, cannot end it`, async () => {
       const { w, r, id, old } = await waitingFor(onPage(scope));
       const who = from === "later" ? await laterRelationship(r, id) : id;
       const before = [await suppressionRow(r, old), await liftReminders(r)];
@@ -920,7 +963,7 @@ for (const { name, scope, basis, act, from } of ACTIONS) {
     });
   }
 
-  test(`repeated opt-out: ${name}, with no recovery and no reminder: lifting the earlier one leaves it in force`, async () => {
+  closingTest(`repeated opt-out: ${name}, with no recovery and no reminder: lifting the earlier one leaves it in force`, async () => {
     const w = await keptWorld();
     const id = await samePerson(w.store);
     await onPage(scope)(w.store, id);
@@ -936,7 +979,7 @@ for (const { name, scope, basis, act, from } of ACTIONS) {
 }
 
 for (const [button, lift] of LIFTS) {
-  test(`repeated opt-out: a hold, then the person's own opt-out: lifting the hold, by ${button}, leaves the opt-out in force`, async () => {
+  closingTest(`repeated opt-out: a hold, then the person's own opt-out: lifting the hold, by ${button}, leaves the opt-out in force`, async () => {
     const { w, r, id, old: hold, seq } = await waitingFor(byStage("suppressed"));
     assert.equal((await suppressionRow(r, hold)).basis, "founder-hold");
     await byCase("all")(r, id);
@@ -946,7 +989,7 @@ for (const [button, lift] of LIFTS) {
     assert.equal((await writesAgain(r)).reply, "withdrawn", "still the same, withdrawn relationship");
   });
 
-  test(`repeated opt-out: a record kept by an erasure: its own lift, by ${button}, leaves a later opt-out in force; a later kept erasure still adds its own`, async () => {
+  closingTest(`repeated opt-out: a record kept by an erasure: its own lift, by ${button}, leaves a later opt-out in force; a later kept erasure still adds its own`, async () => {
     const { w, r, old, seq } = await waitingFor(eraseKeeping);
     const later = await samePerson(r);
     await onPage("all")(r, later);
@@ -960,7 +1003,7 @@ for (const [button, lift] of LIFTS) {
   });
 }
 
-test("repeated opt-out: the person's opt-out, then a hold: each keeps its own basis, and lifting either one leaves the other", async () => {
+closingTest("repeated opt-out: the person's opt-out, then a hold: each keeps its own basis, and lifting either one leaves the other", async (closePools) => {
   for (const lifted of ["withdrawal", "founder-hold"]) {
     const w = await keptWorld();
     const id = await samePerson(w.store);
@@ -970,10 +1013,11 @@ test("repeated opt-out: the person's opt-out, then a hold: each keeps its own ba
     assert.deepEqual(rows.map((s) => s.basis).sort(), ["founder-hold", "withdrawal"]);
     await lowerPanelLift(w.store, rows.find((s) => s.basis === lifted)!.id);
     assert.deepEqual(await inForce(w.store), [rows.find((s) => s.basis !== lifted)!.id], `${lifted} lifted`);
+    await closePools();
   }
 });
 
-test("repeated opt-out: two relationships, one address: a lift meant for the first leaves the second one's opt-out in force; other addresses gain no record", async () => {
+closingTest("repeated opt-out: two relationships, one address: a lift meant for the first leaves the second one's opt-out in force; other addresses gain no record", async () => {
   const w = await keptWorld();
   const first = await samePerson(w.store);
   await onPage("outreach")(w.store, first);
@@ -996,16 +1040,17 @@ test("repeated opt-out: two relationships, one address: a lift meant for the fir
   assert.deepEqual([await contact(w.store, second, "follow-up"), await contact(w.store, first, "follow-up"), await contact(w.store, unrelated, "follow-up")], ["suppressed", "allowed", "allowed"]);
 });
 
-test("repeated opt-out: contact: a follow-up stays blocked after an outreach repeat, and a reply they asked for does not", async () => {
+closingTest("repeated opt-out: contact: a follow-up stays blocked after an outreach repeat, and a reply they asked for does not", async (closePools) => {
   for (const [button, lift] of LIFTS) {
     const { r, id, old } = await waitingFor(onPage("outreach"));
     await onPage("outreach")(r, id);
     await lift(r, old);
     assert.deepEqual([await contact(r, id, "follow-up"), await contact(r, id, "reply")], ["suppressed", "allowed"], button);
+    await closePools();
   }
 });
 
-test("repeated opt-out: contact: a clone from before an all-contact repeat is put back and the old lift confirmed: still blocked, nothing sent", async () => {
+closingTest("repeated opt-out: contact: a clone from before an all-contact repeat is put back and the old lift confirmed: still blocked, nothing sent", async () => {
   const w = await keptWorld();
   const id = await samePerson(w.store);
   await onPage("all")(w.store, id);
@@ -1024,7 +1069,7 @@ test("repeated opt-out: contact: a clone from before an all-contact repeat is pu
   assert.deepEqual([again.id, again.reply, again.queued, await handedToProvider(c)], [later, "suppressed", 0, 0]);
 });
 
-test("repeated opt-out: contact: an all-contact repeat, the old lift, then an erasure without keeping: the same address is still blocked, nothing sent", async () => {
+closingTest("repeated opt-out: contact: an all-contact repeat, the old lift, then an erasure without keeping: the same address is still blocked, nothing sent", async () => {
   const { r, id, old } = await waitingFor(onPage("all"));
   await byCase("all")(r, id);
   await confirmLiftAgain(r, old);
@@ -1034,7 +1079,7 @@ test("repeated opt-out: contact: an all-contact repeat, the old lift, then an er
   assert.deepEqual([again.reply, again.queued, await handedToProvider(r)], ["suppressed", 0, 0]);
 });
 
-test("repeated opt-out: a clone older than everything, recovery interrupted, resumed and repeated: in force once, under its logged id; the old lift waits", async () => {
+closingTest("repeated opt-out: a clone older than everything, recovery interrupted, resumed and repeated: in force once, under its logged id; the old lift waits", async () => {
   const { w, r, id, old, beforeOptOut, seq } = await waitingFor(onPage("all"));
   await byCase("all")(r, id);
   const own = await ownRecord(w, r, seq, "all", "withdrawal");
@@ -1055,7 +1100,7 @@ test("repeated opt-out: a clone older than everything, recovery interrupted, res
 });
 
 for (const [button, lift] of LIFTS) {
-  test(`repeated opt-out: the event arrives but its write is reported as failed: rolled back and locked; recovery adds that id once; a second attempt adds another; the old lift, by ${button}, leaves both`, async () => {
+  closingTest(`repeated opt-out: the event arrives but its write is reported as failed: rolled back and locked; recovery adds that id once; a second attempt adds another; the old lift, by ${button}, leaves both`, async () => {
     const { w, r, id, old, seq } = await waitingFor(onPage("all"));
     const state = await records(r);
     w.hook.afterWrite = logDown;
@@ -1084,7 +1129,7 @@ for (const [button, lift] of LIFTS) {
   });
 }
 
-test("repeated opt-out: the event cannot be written and there was no opt-out: the person is not opted out until a second attempt succeeds", async () => {
+closingTest("repeated opt-out: the event cannot be written and there was no opt-out: the person is not opted out until a second attempt succeeds", async () => {
   const w = await keptWorld();
   const id = await samePerson(w.store);
   const state = await records(w.store);
@@ -1105,7 +1150,7 @@ test("repeated opt-out: the event cannot be written and there was no opt-out: th
   assert.equal(await caseCount(w.store), 1);
 });
 
-test("repeated opt-out: the event cannot be written and an earlier opt-out is in force: that one blocks its own scope only; a second attempt adds one record", async () => {
+closingTest("repeated opt-out: the event cannot be written and an earlier opt-out is in force: that one blocks its own scope only; a second attempt adds one record", async () => {
   const { w, r, id, old, seq } = await waitingFor(onPage("outreach"));
   const state = await records(r);
   w.sink.beforeAppend = logDown;
@@ -1124,7 +1169,7 @@ test("repeated opt-out: the event cannot be written and an earlier opt-out is in
 });
 
 for (const failure of ["a crash", "another writer changing the person"]) {
-  test(`repeated opt-out: ${failure}, after the event and before the commit: recovery adds the opt-out, not the case, stage or permission change; recording it again adds another`, async () => {
+  closingTest(`repeated opt-out: ${failure}, after the event and before the commit: recovery adds the opt-out, not the case, stage or permission change; recording it again adds another`, async () => {
     const { w, r, id, old } = await waitingFor(onPage("all"));
     const later = await laterRelationship(r, id);
     const seq = w.log().length;
@@ -1159,7 +1204,7 @@ for (const failure of ["a crash", "another writer changing the person"]) {
   });
 }
 
-test("repeated opt-out: the same form three times in a row and five at once: one record and one event each, and each needs its own lift", async () => {
+closingTest("repeated opt-out: the same form three times in a row and five at once: one record and one event each, and each needs its own lift", async () => {
   const w = await keptWorld();
   const id = await samePerson(w.store);
   for (let i = 0; i < 3; i++) {
@@ -1179,7 +1224,7 @@ test("repeated opt-out: the same form three times in a row and five at once: one
   assert.equal(await contact(w.store, id, "follow-up"), "allowed");
 });
 
-test("repeated opt-out: the same stage change submitted twice at once: one is refused, and there is one record", async () => {
+closingTest("repeated opt-out: the same stage change submitted twice at once: one is refused, and there is one record", async () => {
   const w = await keptWorld();
   const id = await samePerson(w.store);
   const { version } = await w.store.read((tx) => tx.require("prospects", id));
@@ -1189,7 +1234,7 @@ test("repeated opt-out: the same stage change submitted twice at once: one is re
   assert.deepEqual(await inForce(w.store), [await ownRecord(w, w.store, 0, "all", "withdrawal")]);
 });
 
-test("repeated opt-out: its own lift ends it, by its id only; after recovery that lift waits under that id", async () => {
+closingTest("repeated opt-out: its own lift ends it, by its id only; after recovery that lift waits under that id", async () => {
   const { w, r, id, old, beforeOptOut, seq } = await waitingFor(onPage("outreach"));
   await onPage("outreach")(r, id);
   const own = await ownRecord(w, r, seq, "outreach", "withdrawal");
@@ -1204,7 +1249,7 @@ test("repeated opt-out: its own lift ends it, by its id only; after recovery tha
   assert.deepEqual([await inForce(c), await waitingLifts(c)], [[old], [old]]);
 });
 
-test("repeated opt-out: an old lift that commits during the opt-out, an opt-out that commits during the lift, or both at once: the new record is in force", async () => {
+closingTest("repeated opt-out: an old lift that commits during the opt-out, an opt-out that commits during the lift, or both at once: the new record is in force", async (closePools) => {
   for (const [button, lift] of LIFTS) {
     for (const order of ["lift during opt-out", "opt-out during lift", "at once"]) {
       const { w, r, id, old, seq } = await waitingFor(onPage("outreach"));
@@ -1224,11 +1269,12 @@ test("repeated opt-out: an old lift that commits during the opt-out, an opt-out 
       const left = await inForce(r);
       assert.ok(left.length === 1 && left[0] !== old, `${button}, ${order}`);
       assert.equal((await checkRecovery(r)).ok, true);
+      await closePools();
     }
   }
 });
 
-test("repeated opt-out: ledger replay, twice, with the old opt-out in the clone and with neither: in force, once; a ledger from before the repeat does not hold it", async () => {
+closingTest("repeated opt-out: ledger replay, twice, with the old opt-out in the clone and with neither: in force, once; a ledger from before the repeat does not hold it", async () => {
   const { w, r, id, old, beforeOptOut, beforeLift, seq } = await waitingFor(onPage("all"));
   const earlier = await r.read((tx) => buildLedger(tx));
   await byCase("all")(r, id);
@@ -1252,7 +1298,7 @@ test("repeated opt-out: ledger replay, twice, with the old opt-out in the clone 
   assert.deepEqual(await inForce(late), [old]);
 });
 
-test("repeated opt-out: no new grant: a reviewer is refused on every route, and the scheduled worker on a case or a stage change; nothing changes", async () => {
+closingTest("repeated opt-out: no new grant: a reviewer is refused on every route, and the scheduled worker on a case or a stage change; nothing changes", async () => {
   const { w, r, id, old, seq } = await waitingFor(onPage("outreach"));
   const state = await records(r);
   for (const [actor, act, capability] of [
@@ -1267,7 +1313,7 @@ test("repeated opt-out: no new grant: a reviewer is refused on every route, and 
   assert.deepEqual([await records(r), w.log().length, await inForce(r)], [state, seq, [old]]);
 });
 
-test("repeated opt-out: unchanged: a person without an address gets no record; different scopes make two; an erasure without keeping lifts nothing", async () => {
+closingTest("repeated opt-out: unchanged: a person without an address gets no record; different scopes make two; an erasure without keeping lifts nothing", async () => {
   const w = await keptWorld();
   const noAddress = await w.store.transaction((tx) => {
     const id = person(tx, 4);
