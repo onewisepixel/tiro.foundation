@@ -86,8 +86,10 @@ export function applySuppression(
   emailKey: string,
   scope: SuppressionScope,
   basis: "unsubscribe" | "withdrawal" | "founder-hold" | "bounce" | "complaint",
-  // Passed only by an erasure that keeps the opt-out (decision 66): always
-  // add a record of its own, so that a lift of any other record cannot end it.
+  // Passed by an erasure that keeps the opt-out (decision 66) and by every
+  // opt-out recorded through withdraw (decision 67): always add a record of
+  // its own, so that a lift of any other record cannot end it. Replay never
+  // passes it: it must add no record that is not in the log.
   opts: { separateRecord?: boolean } = {},
 ) {
   const existing = opts.separateRecord ? undefined : activeSuppressions(tx, emailKey).find((s) => s.scope === scope);

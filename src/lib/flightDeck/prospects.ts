@@ -209,7 +209,7 @@ export function withdraw(
     tx.update("permissions", perm.id, perm.version, { state: "withdrawn", withdrawnAt: tx.nowIso });
   }
   if (p.emailKey) {
-    applySuppression(tx, actor, p.emailKey, scope, basis);
+    applySuppression(tx, actor, p.emailKey, scope, basis, { separateRecord: true });
   }
   if (scope !== "newsletter") {
     // Nothing left to reply to or follow up on.
