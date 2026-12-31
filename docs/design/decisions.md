@@ -1136,3 +1136,179 @@ The intended workflow is synthetic-only until G4. That is a rule for our work, n
 An exception to step 4 needs its own governance decision first, and that decision must fail closed: every all-contact suppression from older code is treated as possibly the only one kept, and is not lifted because of a reminder. This entry authorizes none of these steps, and no inspection, provisioning, data or settings change.
 
 Decision 65 and every other finding stay as they are. Gate G4 stays closed.
+
+## 2026-12-30 — Milestone 3.0 Phase 4: when a person opts out again, keep that opt-out as a record no earlier lift can end, proposed
+
+**Verdict. Proposed; pending founder acceptance.** The founder approved preparing this draft on December 30, 2026 at 14:04 (Houston time), and nothing more. Nothing is implemented. **Three separate steps come first:** the founder accepts this draft at its exact head; its merge into `main` is authorized; the implementation is then authorized separately. The risk is the first one under "Remaining hazards" in the entry for decision 66, which requires this decision before any real data or Gate G4.
+
+| # | Decision | Status | Rationale | Conditions and open questions |
+| --- | --- | --- | --- | --- |
+| 67 | **Every time a founder or operator records an opt-out, add a new suppression with its own id and its own protective event, even if one with the same scope is already in force.** This covers the relationship page, an opt-out case, and a stage change to Withdrawn or Suppressed. Recovery and ledger replay stay as they are. The required behaviour, failure cases, scope and acceptance criteria follow this table. Implementation only on the branch `phase-4/repeated-opt-out-safeguard`, under the exception for decision 67 in `scripts/test/flight-deck-boundary.exceptions.json` | **Proposed: pending founder acceptance** | Today a second opt-out reuses the suppression already in force, and neither a record nor a log event is added. Lifting the old one then ends the new decision too. A lift acts on one id, so a record with a new id is out of its reach | Once implemented, replaces point 7 of decision 66 for these actions only; the rest of decision 66 stands. Does not change who may record, lift, erase or recover, what a lift does, any page or wording, the schema, or the log format. Does not authorize real data, settings, staging, deployment or Gate G4. The implementation PR is separate, and its merge requires the founder's review of its exact head.<br><br>**For the founder to decide:** the four questions that follow this table. **To note with them:** two limits on lifting, on holds and on records that look the same |
+
+**For the founder to decide (decision 67)**
+
+1. **Does a hold also get its own record?** A stage change to "Suppressed" is TIRO's own decision, not the person's. *Recommended: yes.* It uses the same code, and today a hold is lost in the same way.
+2. **Is it acceptable that submitting one form twice adds two records, each needing its own lift?** The software cannot tell a repeated click from a second decision. *Recommended: yes.* The error is on the side of protection. Avoiding it needs a new hidden field and stored data (see "Alternatives").
+3. **May one request from the person support lifting several records?** *Recommended: yes,* under the conditions in point 7 of "Required behaviour". This is about the person's own opt-outs; for a hold, see below. The alternative is one request per record.
+4. **Is it acceptable that the log will show that the same address opted out again, and when?** See "Privacy". If not, decision 67 should not be implemented in this form.
+
+**To note with these questions: two limits on lifting**
+
+- **A person's request does not by itself end a hold.** A hold is TIRO's decision and is not evidence of what the person wants, and a later request from the person does not automatically override it. Before lifting one, the founder must establish that the reason for the hold is resolved, **and** have a later request or other evidence that fits every exact id and scope to be lifted. The software records no reason for a hold and checks none of this. If a separate policy for lifting holds is needed, holds stay in force until that decision is made.
+- **Two records that look the same are never guessed between.** The lower panel on Health shows no id. If the founder cannot tell which exact record a row is, neither is lifted. If this is still so before real data is used, a separate decision on that page must come first.
+
+This entry changes no code, page or authority for either point.
+
+**What records an opt-out (read at `500cf20`)**
+
+| Action | Scope and basis | If that scope is already in force: today | Proposed |
+| --- | --- | --- | --- |
+| Relationship page, "Record opt-out". Not shown once the stage is Withdrawn or Suppressed | All contact or outreach (`withdrawal`); updates only (`unsubscribe`) | Reused | Own record |
+| Opening an opt-out case. Available at every stage, so it is the way to record a repeat after an all-contact opt-out | The same three | Reused | Own record |
+| Stage change to Withdrawn | All, `withdrawal` | Reused | Own record |
+| Stage change to Suppressed (a hold) | All, `founder-hold` | Reused | Own record (question 1) |
+| Erasure with "Keep an opt-out record" | All, `withdrawal` | Own record (decision 66) | Unchanged |
+| Recovery from the log, and ledger replay | As recorded | Restore the recorded id, then reuse it to stop drafts and jobs | Unchanged: they must not add records |
+
+- The first four all go through one function, `withdraw`, and one call in it. Through the console, a founder or an operator can use them; a reviewer cannot.
+- **The change applies to every authorized call of `withdraw`, whoever makes it.** The `system` role also has `manage-suppression`, and two existing tests call `withdraw` as `SYSTEM`. No automatic production code does so today. If future code did, each call would add its own record. **This entry does not authorize such a caller,** and changes no role's capabilities.
+- **Nothing automatic records an opt-out.** No code moves a stage to Withdrawn or Suppressed by itself. `bounce` and `complaint` exist only as names for a basis: no code creates such a suppression. A complaint or deletion case holds outreach while it is open and adds no suppression.
+- **The public form records no opt-out and no request to lift one.** Someone who writes again after opting out gets a review task, as today.
+- Two opt-outs with different scopes already make two records. Only the same scope is reused.
+
+**What was reproduced for this draft**
+
+In throwaway copies of `500cf20` outside the repository, with synthetic data, on the memory store, the local file store with its file log, and embedded PostgreSQL. Each of the first four actions was run, for every scope it offers, with both lift buttons on Health. On the unmodified code:
+
+1. **The repeat is lost.** An old opt-out was in force with its lift waiting after a recovery. The person opted out again: no record and no event. Either button then left nothing in force.
+2. **No reminder is needed.** With no recovery at all, a lift made on a request older than the repeat ended both.
+3. **A hold can swallow the person's own opt-out.** A hold was set, then the person opted out. Only the hold was on record, and lifting it left nothing.
+4. **A record kept under decision 66 is exposed too.** Its own lift was waiting, a new relationship with that address opted out, and the old lift left nothing.
+5. **It crosses relationships.** One person's address was changed, and a second relationship then used the old address and opted out. A lift meant for the first removed the second's opt-out.
+6. **A restore loses it without a trace.** The repeat was made after a backup. With the backup back, nothing showed that a decision was missing. After the old lift, the person wrote again and one message was handed to the test provider.
+
+**How much this allows depends on the scope.** After an outreach opt-out, follow-ups became allowed at once. After an all-contact one, the relationship's Withdrawn stage still blocked contact. Contact became possible after a restore from before the repeat, or after an erasure without "Keep" when the address wrote again. For updates only, contact stayed blocked for lack of permission.
+
+The same script was run against a one-line prototype of this design. The repeat stayed in force in every case above, and no message went out. Unmodified code and prototype each passed 103 of 103 cases, with different expected results.
+
+On the prototype, the existing tests in four Flight Deck test files and both PostgreSQL files passed, unedited, **except the tests named "REMAINING HAZARD"**. Those assert today's flaw, and fail once on each store.
+
+**Not shown by this:** the server actions and pages in a browser, E2E, the census, the production rehearsal, a real S3 log or a provider's restore. The script called the functions that the actions call. **An event that arrives although its write is reported as failed was not run for a repeated opt-out;** that row of the failure table is read from the source, and from decision 66's tests of the same case for an erasure. A failed write with no earlier opt-out was not run in this script either; an existing test covers it. The prototype is not the implementation and replaces no criterion below.
+
+**Required behaviour (decision 67)**
+
+1. Each of the first four actions, for a person with an address, adds one new suppression: a new id, the scope and basis of that action, in force from that moment. It does so whether or not others are in force.
+2. Its protective event is written before the commit. The database commits the suppression and the rest of the action together, or neither.
+3. Every existing suppression, and every waiting reminder, stays exactly as it is. None is lifted, closed, merged or relabelled.
+4. Lifting any other suppression, by either button, before, during or after the opt-out, or after a restore, leaves the new one in force for its own scope.
+5. Replay restores the recorded id, once, and creates no record of its own.
+6. Decision 66 is unchanged: a kept erasure always adds its own record, and a lift ends only the exact id it names.
+7. **Lifting needs evidence for each record.** Only a founder can lift, one exact id at a time, as today. For the person's own opt-outs, the request must be later than that record and cover its scope. One request may support several lifts if it is later than all of them and covers each scope. **A request made before the latest opt-out supports no lift.** A reminder, a new form submission, a new relationship or a lift of another record is never evidence. If the exact record or the order of events is uncertain, it stays in force. This is guidance; the software does not check evidence.
+8. **Lifting a hold needs more.** Both conditions under "two limits on lifting" must be met. This too is guidance.
+
+*Expected form:* `withdraw` passes the option that decision 66 added to `applySuppression` (`separateRecord`). The default stays as it is, because replay depends on it.
+
+**Failure cases (decision 67)**
+
+| What happens | Log | Database | After recovery, or next |
+| --- | --- | --- | --- |
+| The event cannot be written | Nothing new | Unchanged: no suppression, case, stage, permission or task change | The opt-out is **not recorded**. Try again until it succeeds. What protects the person meanwhile is described below |
+| The event is written, but the write is reported as failed (for example, it timed out) | The new opt-out | Rolled back, and locked as behind the log | Recovery adds that exact record, once, under its logged id. Trying again after recovery adds another, independent record. The founder sees an error, although the log holds the opt-out |
+| A crash after the event, before the commit | The new opt-out | Unchanged, and locked as behind the log | The new opt-out is in force. **The case, the stage and the permission change are not brought back:** the log does not hold them. Recording it again adds another record |
+| Another writer changes the person after the event is written (PostgreSQL) | The new opt-out | Rolled back, and locked | As for a crash |
+| The same form is submitted several times | One event each | One record each; an opt-out case also opens each time, as today. A repeated stage change is refused | Each is in force and needs its own lift |
+| The opt-out and an old lift run at the same time | Either order | The new record is in force | The same |
+| A backup from before the opt-out is restored | Holds it | Locked until recovery | In force under its logged id |
+| Recovery stops partway | Holds it | Still locked | The next run finishes, and adds nothing twice |
+| Only a ledger is left | None | In force, if the ledger was made after the opt-out | **If the ledger is older, the opt-out is missing** and must be entered again by hand, as today |
+
+**A failed first opt-out is not an opt-out.** In row 1, what protects the person depends on what was already in force:
+- *No earlier suppression:* the person is **not opted out**. Once the log can be reached, they may be contacted as before. This is so today for any first opt-out.
+- *An earlier suppression:* it still blocks its own scope, and only that. The new decision is not recorded, so lifting the earlier one would leave nothing for it.
+
+In both cases the founder must treat the opt-out as not done, and try again until it succeeds.
+
+Rows 1 to 4 are new for a repeat. Today it writes no event, so it cannot fail in this way, and it is not protected either. While the log cannot be reached, the console already refuses to record anything.
+
+**Privacy (decision 67)**
+
+- No new field, link, address or hash value is stored. The new record repeats the keyed hash that the earlier one holds.
+- **The log and the ledger will show that one keyed hash opted out more than once, and when.** Today only the database shows it, in the audit trail and in cases, by relationship id.
+- As with any opt-out today, the record and an audit entry naming the relationship share an exact time.
+- Records grow with each opt-out recorded, not with each visit or page view. In the test, a record was about 350 bytes and its event about 500. Nothing removes them: how long each is kept remains a question for counsel (`docs/flight-deck/privacy-launch-gates.md` §3).
+
+**Alternatives considered**
+
+The first three were run on all three stores.
+
+| Alternative | Result |
+| --- | --- |
+| Add a record only when a lift reminder is waiting | Not enough. Without a reminder, a lift on an older request still ends both, and a hold still swallows the person's opt-out |
+| Reuse the old record and close its reminder | Not enough. Both buttons can still end the old record |
+| Make a separate record the default for every caller | Unsafe. Replay then adds records that are not in the log: four for two logged opt-outs |
+| Treat a repeat within a short time as the same click | Not run. It guesses at intent from a clock, and a real second decision could be dropped |
+| Give each form a one-time token | Not run. It would stop only an exact resubmission, and needs a new form field and stored data. It can be added later by its own decision |
+| Refuse a lift if a later opt-out exists | Not run. It still needs a record of the later opt-out, and changes what a lift does |
+
+**Scope (decision 67): exactly four implementation files**
+
+| File | Boundary | Change |
+| --- | --- | --- |
+| `src/lib/flightDeck/prospects.ts` | Protected; exception `paths` | The one call in `withdraw` |
+| `src/lib/flightDeck/permissions.ts` | Protected; exception `paths` | Comment only: it says that only an erasure passes the option |
+| `src/lib/flightDeck/protective.test.ts` | Protected; exception `paths` | New tests for the memory and file stores. The "REMAINING HAZARD" test is replaced; every other existing test is unedited |
+| `src/lib/flightDeck/postgres/recovery.test.ts` | Protected; exception `paths` | The same for PostgreSQL |
+
+**The implementation must not modify:**
+- any code in `permissions.ts`, including the default of `applySuppression`, `liftSuppression`, `contactEligibility` and the scope rules;
+- the erasure code from decision 66, or any of its tests other than "REMAINING HAZARD";
+- `access.ts`, `cases.ts`, `recovery.ts`, `ledger.ts`, `protective.ts`, `intake.ts`, either store, migrations, types or schemas;
+- server actions, who calls `withdraw`, any page, message or stylesheet, including the R9 text (decision 65), and the public site;
+- E2E, the census, the rehearsal, the boundary checker or any other test;
+- workflows, dependencies, documents, committed evidence, deployment, staging, data or settings.
+
+**Acceptance criteria for the implementation PR**
+
+*Tests, on the memory store, the file store with its file log, and PostgreSQL. For each one marked †, at least one test must fail on the base:*
+- **Every action.†** The relationship page and an opt-out case with each of the three scopes, and a stage change to Withdrawn and to Suppressed. Each is run while an equivalent suppression is in force with its lift waiting, once with each lift button. The new record has the right scope and basis and stays in force; the old record and its reminder are untouched until that lift.
+- **No reminder.†** The same without a recovery, by the lower button.
+- **Hold, then opt-out.†** Lifting the hold leaves the person's opt-out in force.
+- **A decision 66 record.†** Its own lift waits; a new relationship opts out; that lift, by each button, leaves the new record in force. A later kept erasure still adds its own.
+- **Two relationships, one address.†** As in point 5 of "What was reproduced". An unrelated address gains no record.
+- **Contact.†** A follow-up stays blocked after an outreach repeat. After a restore from before an all-contact repeat, and after an erasure without keeping, the same address stays blocked and nothing is handed to the provider.
+- **Events.†** Exactly one event for each opt-out, with unchanged field names. The chain verifies.
+- **Restore.†** From a copy older than everything: the old lift waits, the repeat is in force under its logged id, and a second recovery changes nothing.
+- **Failures and concurrency.†** Every row of the table above. On PostgreSQL, the opt-out also commits inside the lift, and the lift inside the opt-out.
+- **The write arrives but is reported as failed.†** Its own test, on each of the three stores, for a repeat. The request fails; the database is unchanged and locked; the log holds one new event. Recovery adds that exact id once, and a second recovery adds nothing. A second attempt adds an independent record. The old lift leaves both in force.
+- **The write fails, with and without an earlier suppression.** On each of the three stores. With none: an error, no suppression, no event, and the person is not treated as opted out once the log can be reached. With one: it stays as it was and blocks its own scope only. In both, a second attempt adds one record.
+- **Ledger.†** Replayed twice, with the old record in the copy and with neither: the repeat is in force, once. An older ledger does not restore it; this records a limit and does not approve it.
+- **Repeats and lifts.†** Several submissions in a row and at once give one record each. Each needs its own lift, by its own id. After recovery, a lift of the new record waits under that id.
+- **No change elsewhere.** A reviewer is refused, and every role's capabilities are unchanged. The existing tests that call `withdraw` as `SYSTEM` pass unedited, and no production caller is added. A person without an address gets no record. Replay adds none. An erasure without keeping lifts nothing. Different scopes behave as today.
+
+*In the local demo, on the file store and on PostgreSQL, by ordinary actions in a browser:*
+- The flaw is shown on the base and the protection on the implementation, with each lift button, once for an outreach repeat from the relationship page and once for an all-contact repeat from a case. The scripts and results stay outside the repository.
+
+*Unchanged behaviour, and verification at the exact head SHA:*
+- Every other existing unit and PostgreSQL test passes, unedited, including all other tests from decision 66.
+- E2E passes on both stores with the same 83 checks. The census, taken from a warmed server, matches the baseline exactly on both. Neither contains a repeated opt-out, so they prove only that nothing else changed.
+- The rehearsal's 46 checks pass with the same names, with `REHEARSAL_OUT` outside the repository.
+- The scope diff shows the four files and no others, and only comment lines change in `permissions.ts`. Boundary enforcement passes, and the boundary and census self-tests pass (132 of 132).
+- The required checks pass on Linux. Any Windows unit-test failure is explained against the base. Lint reports no new warning.
+
+**The exception.** It names the one branch and the four paths, with no wildcard and no structural exception, and leaves the existing exceptions unchanged. All four files are protected, so the checker rejects the change without it. The checker reads exceptions from the merge base, so it has no effect until it is on `main`. It permits any change within those files, so reviewers must check the limits above themselves.
+
+**Remaining hazards, not fixed by decision 67**
+
+- **Opt-outs repeated before the change stay lost.** The log and the ledger do not contain them. The database's audit trail and cases may show that one happened, but not in a copy restored from before it. Software cannot reliably repair this, and this decision adds no repair.
+- **A narrower repeat protects only its own scope.** If an all-contact opt-out is lifted after a later "updates only" one, only updates stay blocked. The founder must weigh the later request before lifting.
+- **The pages were not designed for several records.** The lower panel shows a day and no id, so two records can look the same. The relationship page may read "Opted out: outreach, outreach", and the "active" count on Health counts records, not people. This does not weaken protection, but a founder may be unable to tell which record a row is. It is never guessed: neither is lifted. If this is unresolved, a separate decision on the page is required before real data is used.
+- **A person without an address gets no suppression,** as today, although the notice says that one was recorded.
+- **Bounces and complaints are undecided.** No code records them today. A policy for automatic ones needs its own decision before any such code is added: through `withdraw`, each event would add a record, without limit; through `applySuppression` directly, it would reuse one.
+- **Nothing on the page explains how to lift a hold.** The button says "only if they asked", which is not enough for one, and no reason for the hold is stored. The limit above is guidance only.
+- The other hazards listed under decision 66 stay open.
+
+**Precondition for real data and Gate G4 (decisions 66 and 67)**
+
+The four steps in decision 66 stand unchanged. Accepting this draft does not complete its step 2: **decision 67 must also be implemented, merged and running** in the environment that will hold real data. The founder must also be able to tell any two records apart before lifting, or a separate decision on the page comes first. Only then are a new real database and a new durable log created, and verified to be empty before first use. No older snapshot, ledger, log or other data is imported, and the application is not rolled back to code from before decisions 66 and 67. Older code would lose repeats again while it runs, and moving forward would not bring them back. No external system was inspected for this draft, and this entry authorizes none of these steps.
+
+Decisions 65 and 66 and every other finding stay as they are, except for point 7 of decision 66 as stated above. Gate G4 stays closed.
