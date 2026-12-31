@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AccessDenied, roleChangeReducesAccess, SYSTEM } from "./access";
+import { AccessDenied, can, CAPABILITIES, roleChangeReducesAccess, SYSTEM, type Actor } from "./access";
 import { FormTokens, InMemoryRateLimiter } from "./abuse";
 import { decide, GateError, payloadFor, submitForReview } from "./approvals";
+import { openCase } from "./cases";
 import { PRIVACY_NOTICE_VERSION } from "./config";
 import { queueDispatch, recordManualSend, runDueJobs } from "./dispatch";
 import { createOutreachDraft } from "./drafts";
@@ -17,13 +18,14 @@ import { DEMO_IDENTITIES } from "./identities";
 import { MemoryIdentityStore, type SessionActor } from "./identity";
 import { processInterest, recordInterest } from "./intake";
 import { ERROR_TEXT } from "./messages";
-import { contactEligibility, liftSuppression } from "./permissions";
+import { contactEligibility, isSuppressed, liftSuppression, type ContactPurpose } from "./permissions";
 import { chainEvents, EMPTY_HEAD, LocalFileProtectiveSink, MemoryProtectiveSink, SinkUnavailable, verifyChain, type ProtectiveEvent } from "./protective";
-import { eraseProspect, withdraw } from "./prospects";
+import { editProspect, eraseProspect, transitionStage, withdraw } from "./prospects";
 import { DisabledEmailProvider, DisabledSocialPublisher, type EmailMessage, type EmailProvider, type ProviderResult } from "./providers";
 import { buildLedger, replayLedger } from "./ledger";
 import { checkRecovery, markRestored, reconcile } from "./recovery";
-import { LocalFileOperationsStore, MemoryOperationsStore, ProtectiveWriteFailed, StoreError, type OpsState, type OpsTx } from "./store";
+import { LocalFileOperationsStore, MemoryOperationsStore, ProtectiveWriteFailed, RecoveryRequired, StoreError, type OpsState, type OpsTx } from "./store";
+import type { Suppression, SuppressionScope } from "./types";
 import { runWorkerTick } from "./worker";
 
 const [FOUNDER, OPERATOR, REVIEWER] = DEMO_IDENTITIES;
@@ -810,13 +812,490 @@ for (const kind of ["memory", "local-file"] as const) {
     assert.deepEqual([w.copy(r), (await w.log()).length], [state, seq]);
   });
 
-  // Records a hazard that decision 66 leaves open; it does not approve it. A
-  // repeated ordinary opt-out needs its own decision before any real data.
-  kept("REMAINING HAZARD: a repeated ordinary opt-out still adds nothing, so the old lift ends it", async () => {
+  // Decision 66 recorded this as its remaining hazard; decision 67 closes it.
+  kept("a repeated ordinary opt-out adds its own record too, so the old lift leaves it in force", async () => {
     const { w, r, id, old, seq } = await waitingLift(kind);
     await optOutAll(r, id);
-    assert.deepEqual([(await w.log()).length, (await suppressionRows(r)).map((s) => s.id)], [seq, [old]]);
+    assert.deepEqual(eventKinds((await w.log()).slice(seq)), ["suppression-added"]);
+    const added = (await inForce(r)).filter((x) => x !== old);
+    assert.equal(added.length, 1);
     await confirmLiftAgain(r, old);
-    assert.deepEqual(await inForce(r), []);
+    assert.deepEqual(await inForce(r), added);
   });
 }
+
+// ---------- Decision 67: every repeated opt-out leaves a record of its own ----------
+//
+// Same stores and helpers as above. The PostgreSQL versions are in
+// postgres/recovery.test.ts.
+
+// The actions that record an opt-out, as their server actions run them.
+type OptOut = (s: KeptStore, id: string, actor?: Actor) => Promise<unknown>;
+const onPage = (scope: SuppressionScope): OptOut => (s, id, actor = OPERATOR) => s.transaction((tx) => withdraw(tx, actor, id, scope, scope === "newsletter" ? "unsubscribe" : "withdrawal"));
+const byCase = (scope: SuppressionScope): OptOut => (s, id, actor = OPERATOR) => s.transaction((tx) => openCase(tx, actor, { kind: "opt-out", prospectId: id, receivedVia: "email", summary: "Asked us to stop.", optOutScope: scope, pauseOutbound: null }));
+const byStage = (to: "withdrawn" | "suppressed"): OptOut => (s, id, actor = OPERATOR) => s.transaction((tx) => transitionStage(tx, actor, id, tx.require("prospects", id).version, { to, blockedReason: null }));
+
+// Once a relationship is Withdrawn or Suppressed, only a case can repeat its
+// opt-out. The page and the stage change then need a later relationship with
+// the same address.
+const ACTIONS: { name: string; scope: SuppressionScope; basis: Suppression["basis"]; act: OptOut; from: "same" | "later" }[] = [
+  { name: "the relationship page, all contact", scope: "all", basis: "withdrawal", act: onPage("all"), from: "later" },
+  { name: "the relationship page, outreach", scope: "outreach", basis: "withdrawal", act: onPage("outreach"), from: "same" },
+  { name: "the relationship page, updates only", scope: "newsletter", basis: "unsubscribe", act: onPage("newsletter"), from: "same" },
+  { name: "an opt-out case, all contact", scope: "all", basis: "withdrawal", act: byCase("all"), from: "same" },
+  { name: "an opt-out case, outreach", scope: "outreach", basis: "withdrawal", act: byCase("outreach"), from: "same" },
+  { name: "an opt-out case, updates only", scope: "newsletter", basis: "unsubscribe", act: byCase("newsletter"), from: "same" },
+  { name: "a stage change to Withdrawn", scope: "all", basis: "withdrawal", act: byStage("withdrawn"), from: "later" },
+  { name: "a stage change to Suppressed", scope: "all", basis: "founder-hold", act: byStage("suppressed"), from: "later" },
+];
+
+const eraseWithoutKeeping = (s: KeptStore, id: string) => s.transaction((tx) => eraseProspect(tx, FOUNDER, id, false));
+async function laterRelationship(s: KeptStore, id: string) {
+  await eraseWithoutKeeping(s, id);
+  return samePerson(s);
+}
+const suppressionRow = (s: KeptStore, id: string) => s.read((tx) => tx.require("suppressions", id));
+const caseCount = (s: KeptStore) => s.read((tx) => tx.list("cases").length);
+const stageOf = (s: KeptStore, id: string) => s.read((tx) => tx.require("prospects", id).stage);
+const contact = (s: KeptStore, id: string, purpose: ContactPurpose) =>
+  s.read((tx) => {
+    const e = contactEligibility(tx, tx.require("prospects", id), purpose);
+    return e.ok ? "allowed" : e.reason;
+  });
+const BLOCKED_BY: Record<SuppressionScope, ContactPurpose[]> = { all: ["reply", "follow-up", "newsletter"], outreach: ["follow-up", "newsletter"], newsletter: ["newsletter"] };
+const blockedPurposes = async (s: KeptStore, emailKey: string) => s.read((tx) => BLOCKED_BY.all.filter((p) => isSuppressed(tx, emailKey, p)));
+// Runs everything that is due: how many messages reach the (test) provider?
+async function handedToProvider(s: KeptStore) {
+  const provider = new CountingProvider();
+  await runDueJobs(s, providers(provider));
+  return provider.calls.length;
+}
+
+// As waitingLift, for any first opt-out.
+async function waitingFor(kind: "memory" | "local-file", first: OptOut) {
+  const w = keptWorld(kind);
+  const id = await samePerson(w.store);
+  const beforeOptOut = w.copy(w.store);
+  await first(w.store, id);
+  const [old] = await inForce(w.store);
+  const beforeLift = w.copy(w.store);
+  await lowerPanelLift(w.store, old);
+  const r = w.open(beforeLift);
+  assert.equal((await reconcile(r, FOUNDER)).ok, true);
+  assert.deepEqual([await inForce(r), await waitingLifts(r)], [[old], [old]]);
+  return { w, r, id, old, beforeOptOut, beforeLift, seq: (await w.log()).length };
+}
+
+// Since `seq`, the log gained one event and nothing else: a new opt-out, in
+// force, with the scope and basis of its action. Returns its id.
+async function ownRecord(w: ReturnType<typeof keptWorld>, s: KeptStore, seq: number, scope: SuppressionScope, basis: Suppression["basis"]) {
+  const log = await w.log();
+  const [e, ...more] = log.slice(seq).map((x) => x.body);
+  assert.ok(e?.kind === "suppression-added" && !more.length, `one new opt-out event, not ${JSON.stringify(eventKinds(log.slice(seq)))}`);
+  assert.deepEqual(Object.keys(e).sort(), ["actorId", "at", "basis", "effectiveAt", "emailKey", "id", "kind", "scope", "suppressionId", "synthetic"]);
+  const row = await suppressionRow(s, e.suppressionId);
+  assert.deepEqual([e.scope, e.basis, e.actorId, e.emailKey, e.effectiveAt], [scope, basis, OPERATOR.id, row.emailKey, row.effectiveAt]);
+  assert.deepEqual([row.scope, row.basis, row.createdBy, row.liftedAt], [scope, basis, OPERATOR.id, null]);
+  assert.deepEqual(verifyChain(EMPTY_HEAD, log), await s.protectiveHead());
+  return row.id;
+}
+
+for (const kind of ["memory", "local-file"] as const) {
+  const repeated = (name: string, fn: () => Promise<void>) => test(`repeated opt-out [${kind}]: ${name}`, fn);
+
+  for (const { name, scope, basis, act, from } of ACTIONS) {
+    for (const [button, lift, remindersLeft] of LIFTS) {
+      repeated(`${name}, while an old lift waits: that lift, by ${button}, cannot end it`, async () => {
+        const { w, r, id, old } = await waitingFor(kind, onPage(scope));
+        const who = from === "later" ? await laterRelationship(r, id) : id;
+        const before = [await suppressionRow(r, old), await liftReminders(r)];
+        const seq = (await w.log()).length;
+        await act(r, who);
+        const own = await ownRecord(w, r, seq, scope, basis);
+        assert.deepEqual(await inForce(r), [old, own].sort());
+        assert.deepEqual([await suppressionRow(r, old), await liftReminders(r)], before, "the old record and its reminder are untouched");
+
+        const row = await suppressionRow(r, own);
+        await lift(r, old);
+        assert.deepEqual(await inForce(r), [own]);
+        assert.deepEqual(await suppressionRow(r, own), row);
+        assert.equal((await waitingLifts(r)).length, remindersLeft);
+        // The same result after a process restart.
+        const reopened = w.open(w.copy(r));
+        assert.equal((await checkRecovery(reopened)).ok, true);
+        assert.deepEqual(await blockedPurposes(reopened, row.emailKey), BLOCKED_BY[scope], "in force for its own scope");
+      });
+    }
+
+    repeated(`${name}, with no recovery and no reminder: lifting the earlier one leaves it in force`, async () => {
+      const w = keptWorld(kind);
+      const id = await samePerson(w.store);
+      await onPage(scope)(w.store, id);
+      const [old] = await inForce(w.store);
+      const who = from === "later" ? await laterRelationship(w.store, id) : id;
+      const seq = (await w.log()).length;
+      await act(w.store, who);
+      const own = await ownRecord(w, w.store, seq, scope, basis);
+      assert.deepEqual(await liftReminders(w.store), []);
+      await lowerPanelLift(w.store, old);
+      assert.deepEqual(await inForce(w.store), [own]);
+    });
+  }
+
+  for (const [button, lift] of LIFTS) {
+    repeated(`a hold, then the person's own opt-out: lifting the hold, by ${button}, leaves the opt-out in force`, async () => {
+      const { w, r, id, old: hold, seq } = await waitingFor(kind, byStage("suppressed"));
+      assert.equal((await suppressionRow(r, hold)).basis, "founder-hold");
+      await byCase("all")(r, id);
+      const own = await ownRecord(w, r, seq, "all", "withdrawal");
+      await lift(r, hold);
+      assert.deepEqual(await inForce(r), [own]);
+      assert.equal((await writesAgain(r)).reply, "withdrawn", "still the same, withdrawn relationship");
+    });
+
+    repeated(`a record kept by an erasure: its own lift, by ${button}, leaves a later opt-out in force; a later kept erasure still adds its own`, async () => {
+      const { w, r, old, seq } = await waitingFor(kind, eraseKeeping);
+      const later = await samePerson(r);
+      await onPage("all")(r, later);
+      const own = await ownRecord(w, r, seq, "all", "withdrawal");
+      await lift(r, old);
+      assert.deepEqual(await inForce(r), [own]);
+      await eraseKeeping(r, later);
+      assert.deepEqual(eventKinds((await w.log()).slice(seq)), ["suppression-added", "suppression-lifted", "suppression-added", "erasure"]);
+      const both = await inForce(r);
+      assert.ok(both.length === 2 && both.includes(own));
+    });
+  }
+
+  repeated("the person's opt-out, then a hold: each keeps its own basis, and lifting either one leaves the other", async () => {
+    for (const lifted of ["withdrawal", "founder-hold"]) {
+      const w = keptWorld(kind);
+      const id = await samePerson(w.store);
+      await onPage("all")(w.store, id);
+      await byStage("suppressed")(w.store, await laterRelationship(w.store, id));
+      const rows = await suppressionRows(w.store);
+      assert.deepEqual(rows.map((s) => s.basis).sort(), ["founder-hold", "withdrawal"]);
+      await lowerPanelLift(w.store, rows.find((s) => s.basis === lifted)!.id);
+      assert.deepEqual(await inForce(w.store), [rows.find((s) => s.basis !== lifted)!.id], `${lifted} lifted`);
+    }
+  });
+
+  repeated("two relationships, one address: a lift meant for the first leaves the second one's opt-out in force; other addresses gain no record", async () => {
+    const w = keptWorld(kind);
+    const first = await samePerson(w.store);
+    await onPage("outreach")(w.store, first);
+    const [old] = await inForce(w.store);
+    // The first person's address is changed; someone else then uses the old one.
+    await w.store.transaction((tx) => {
+      const p = tx.require("prospects", first);
+      editProspect(tx, OPERATOR, first, p.version, { displayName: p.displayName, email: "p2@example.invalid", organizationName: null, region: null, priority: p.priority, nextAction: null, nextActionDue: null, ownerId: null });
+    });
+    const second = await samePerson(w.store);
+    const unrelated = await w.store.transaction((tx) => person(tx, 3));
+    assert.equal(new Set([first, second, unrelated]).size, 3);
+    const seq = (await w.log()).length;
+    await onPage("outreach")(w.store, second);
+    const own = await ownRecord(w, w.store, seq, "outreach", "withdrawal");
+    await lowerPanelLift(w.store, old);
+    assert.deepEqual(await inForce(w.store), [own]);
+    const key = await w.store.read((tx) => tx.require("prospects", second).emailKey);
+    assert.ok((await suppressionRows(w.store)).every((s) => s.emailKey === key));
+    assert.deepEqual([await contact(w.store, second, "follow-up"), await contact(w.store, first, "follow-up"), await contact(w.store, unrelated, "follow-up")], ["suppressed", "allowed", "allowed"]);
+  });
+
+  repeated("contact: a follow-up stays blocked after an outreach repeat, and a reply they asked for does not", async () => {
+    for (const [button, lift] of LIFTS) {
+      const { r, id, old } = await waitingFor(kind, onPage("outreach"));
+      await onPage("outreach")(r, id);
+      await lift(r, old);
+      assert.deepEqual([await contact(r, id, "follow-up"), await contact(r, id, "reply")], ["suppressed", "allowed"], button);
+    }
+  });
+
+  repeated("contact: a copy from before an all-contact repeat is put back and the old lift confirmed: still blocked, nothing sent", async () => {
+    const w = keptWorld(kind);
+    const id = await samePerson(w.store);
+    await onPage("all")(w.store, id);
+    const [old] = await inForce(w.store);
+    const later = await laterRelationship(w.store, id);
+    const beforeRepeat = w.copy(w.store);
+    await onPage("all")(w.store, later);
+    await lowerPanelLift(w.store, old);
+
+    const c = w.open(beforeRepeat);
+    assert.equal((await checkRecovery(c)).ok, false);
+    assert.deepEqual((await reconcile(c, FOUNDER)).pendingLifts, [old]);
+    await confirmLiftAgain(c, old);
+    assert.equal(await stageOf(c, later), "received", "the copy is from before the stage changed: only the record blocks contact");
+    const again = await writesAgain(c);
+    assert.deepEqual([again.id, again.reply, again.queued, await handedToProvider(c)], [later, "suppressed", 0, 0]);
+  });
+
+  repeated("contact: an all-contact repeat, the old lift, then an erasure without keeping: the same address is still blocked, nothing sent", async () => {
+    const { r, id, old } = await waitingFor(kind, onPage("all"));
+    await byCase("all")(r, id);
+    await confirmLiftAgain(r, old);
+    await eraseWithoutKeeping(r, id);
+    const again = await writesAgain(r);
+    assert.notEqual(again.id, id);
+    assert.deepEqual([again.reply, again.queued, await handedToProvider(r)], ["suppressed", 0, 0]);
+  });
+
+  repeated("a copy older than everything, recovery interrupted, resumed and repeated: in force once, under its logged id; the old lift waits", async () => {
+    const { w, r, id, old, beforeOptOut, seq } = await waitingFor(kind, onPage("all"));
+    await byCase("all")(r, id);
+    const own = await ownRecord(w, r, seq, "all", "withdrawal");
+    const c = w.open(beforeOptOut);
+    assert.equal((await reconcile(c, FOUNDER, { failAfter: seq })).interrupted, true);
+    assert.deepEqual([await inForce(c), (await checkRecovery(c)).ok], [[old], false], "stopped before the repeat: still locked");
+    const next = await reconcile(c, FOUNDER);
+    assert.deepEqual([next.ok, next.applied], [true, 1]);
+    assert.deepEqual([await inForce(c), await waitingLifts(c)], [[old, own].sort(), [old]]);
+    const [rows, tasks] = [await suppressionRows(c), await liftReminders(c)];
+    assert.equal(rows.length, 2, "replay adds no record that is not in the log");
+    const second = await reconcile(c, FOUNDER);
+    assert.deepEqual([second.ok, second.applied, await suppressionRows(c), await liftReminders(c)], [true, 0, rows, tasks]);
+    assert.deepEqual([await caseCount(c), await stageOf(c, id)], [0, "received"], "the log holds neither the case nor the stage");
+    await confirmLiftAgain(c, old);
+    assert.deepEqual(await inForce(c), [own]);
+    assert.equal((await writesAgain(c)).reply, "suppressed");
+  });
+
+  for (const [button, lift] of LIFTS) {
+    repeated(`the event arrives but its write is reported as failed: rolled back and locked; recovery adds that id once; a second attempt adds another; the old lift, by ${button}, leaves both`, async () => {
+      const { w, r, id, old, seq } = await waitingFor(kind, onPage("all"));
+      const state = w.copy(r);
+      w.hook.afterWrite = logDown;
+      await assert.rejects(byCase("all")(r, id), ProtectiveWriteFailed);
+      w.hook.afterWrite = undefined;
+      assert.deepEqual(w.copy(r), state, "the database is unchanged");
+      const [arrived, ...more] = (await w.log()).slice(seq).map((e) => e.body);
+      assert.ok(arrived.kind === "suppression-added" && !more.length);
+      const behind = await checkRecovery(r);
+      assert.equal(!behind.ok && behind.reason, "journal-ahead");
+      await assert.rejects(byCase("all")(r, id), RecoveryRequired, "nothing more is recorded before recovery");
+      assert.equal((await w.log()).length, seq + 1);
+
+      const recovered = await reconcile(r, FOUNDER);
+      assert.deepEqual([recovered.ok, recovered.applied], [true, 1]);
+      assert.deepEqual([await inForce(r), await waitingLifts(r), await caseCount(r)], [[old, arrived.suppressionId].sort(), [old], 0]);
+      const rows = await suppressionRows(r);
+      const second = await reconcile(r, FOUNDER);
+      assert.deepEqual([second.ok, second.applied, await suppressionRows(r)], [true, 0, rows]);
+
+      await byCase("all")(r, id);
+      const retried = await ownRecord(w, r, seq + 1, "all", "withdrawal");
+      assert.notEqual(retried, arrived.suppressionId);
+      await lift(r, old);
+      assert.deepEqual(await inForce(r), [arrived.suppressionId, retried].sort());
+    });
+  }
+
+  repeated("the event cannot be written and there was no opt-out: the person is not opted out until a second attempt succeeds", async () => {
+    const w = keptWorld(kind);
+    const id = await samePerson(w.store);
+    const state = w.copy(w.store);
+    const listAfter = w.sink.listAfter;
+    w.hook.beforeWrite = logDown;
+    w.sink.listAfter = async () => logDown();
+    await assert.rejects(byCase("all")(w.store, id), (e) => e instanceof ProtectiveWriteFailed && e.code === "protective-log-unavailable");
+    const unreachable = await checkRecovery(w.store);
+    assert.equal(!unreachable.ok && unreachable.reason, "sink-unavailable", "contact is refused while the log cannot be reached");
+
+    w.hook.beforeWrite = undefined;
+    w.sink.listAfter = listAfter;
+    assert.deepEqual([w.copy(w.store), await w.log()], [state, []], "no opt-out, case, stage, permission or task change, and no event");
+    assert.equal((await checkRecovery(w.store)).ok, true);
+    assert.equal(await contact(w.store, id, "reply"), "allowed", "a failed opt-out is not an opt-out");
+    await byCase("all")(w.store, id);
+    assert.deepEqual(await inForce(w.store), [await ownRecord(w, w.store, 0, "all", "withdrawal")]);
+    assert.equal(await caseCount(w.store), 1);
+  });
+
+  repeated("the event cannot be written and an earlier opt-out is in force: that one blocks its own scope only; a second attempt adds one record", async () => {
+    const { w, r, id, old, seq } = await waitingFor(kind, onPage("outreach"));
+    const state = w.copy(r);
+    w.hook.beforeWrite = logDown;
+    for (const scope of ["outreach", "all"] as const) {
+      await assert.rejects(byCase(scope)(r, id), ProtectiveWriteFailed, scope);
+    }
+    w.hook.beforeWrite = undefined;
+    assert.deepEqual([w.copy(r), (await w.log()).length], [state, seq], "no record, case, stage, permission or task change, and no event");
+    assert.equal((await checkRecovery(r)).ok, true);
+    assert.equal((await reconcile(r, FOUNDER)).applied, 0, "nothing to replay");
+    assert.deepEqual([await inForce(r), await contact(r, id, "follow-up"), await contact(r, id, "reply")], [[old], "suppressed", "allowed"]);
+    await byCase("outreach")(r, id);
+    const own = await ownRecord(w, r, seq, "outreach", "withdrawal");
+    await confirmLiftAgain(r, old);
+    assert.deepEqual(await inForce(r), [own]);
+  });
+
+  repeated("a crash after the event, before the commit: recovery adds the opt-out, not the case, stage or permission change; recording it again adds another", async () => {
+    const { w, r, id, old } = await waitingFor(kind, onPage("all"));
+    const later = await laterRelationship(r, id);
+    const permissions = () => r.read((tx) => tx.list("permissions"));
+    const [state, permissionsBefore, seq] = [w.copy(r), await permissions(), (await w.log()).length];
+    r.failNextCommitAfterLog = true;
+    await assert.rejects(byCase("all")(r, later), /simulated crash/);
+    assert.deepEqual(w.copy(r), state);
+    const behind = await checkRecovery(r);
+    assert.equal(!behind.ok && behind.reason, "journal-ahead");
+    const [logged, ...more] = (await w.log()).slice(seq).map((e) => e.body);
+    assert.ok(logged.kind === "suppression-added" && !more.length);
+    assert.equal((await reconcile(r, FOUNDER)).ok, true);
+    assert.deepEqual(await inForce(r), [old, logged.suppressionId].sort());
+    assert.deepEqual([await caseCount(r), await stageOf(r, later), await permissions()], [0, "received", permissionsBefore]);
+    await byCase("all")(r, later);
+    const again = await ownRecord(w, r, seq + 1, "all", "withdrawal");
+    await confirmLiftAgain(r, old);
+    assert.deepEqual(await inForce(r), [logged.suppressionId, again].sort());
+    assert.deepEqual([await caseCount(r), await stageOf(r, later)], [1, "withdrawn"]);
+  });
+
+  repeated("the same form three times in a row and five at once: one record and one event each, and each needs its own lift", async () => {
+    const w = keptWorld(kind);
+    const id = await samePerson(w.store);
+    for (let i = 0; i < 3; i++) {
+      await byCase("outreach")(w.store, id);
+    }
+    await Promise.all(Array.from({ length: 5 }, () => byCase("outreach")(w.store, id)));
+    const all = await inForce(w.store);
+    const log = await w.log();
+    assert.deepEqual([all.length, eventKinds(log), await caseCount(w.store)], [8, Array(8).fill("suppression-added"), 8], "a case opens each time too, as before");
+    assert.deepEqual(log.flatMap((e) => (e.body.kind === "suppression-added" ? [e.body.suppressionId] : [])).sort(), all);
+    assert.deepEqual(verifyChain(EMPTY_HEAD, log), await w.store.protectiveHead());
+    for (const [i, s] of all.entries()) {
+      assert.equal(await contact(w.store, id, "follow-up"), "suppressed");
+      await lowerPanelLift(w.store, s);
+      assert.deepEqual(await inForce(w.store), all.slice(i + 1), "that one only");
+    }
+    assert.equal(await contact(w.store, id, "follow-up"), "allowed");
+  });
+
+  repeated("the same stage change submitted twice: the second is refused, and there is one record", async () => {
+    const w = keptWorld(kind);
+    const id = await samePerson(w.store);
+    const { version } = await w.store.read((tx) => tx.require("prospects", id));
+    const submit = () => w.store.transaction((tx) => void transitionStage(tx, OPERATOR, id, version, { to: "withdrawn", blockedReason: null }));
+    await submit();
+    await assert.rejects(submit(), (e) => e instanceof StoreError && e.code === "version-conflict");
+    assert.deepEqual(await inForce(w.store), [await ownRecord(w, w.store, 0, "all", "withdrawal")]);
+  });
+
+  repeated("its own lift ends it, by its id only; after recovery that lift waits under that id", async () => {
+    const { w, r, id, old, beforeOptOut, seq } = await waitingFor(kind, onPage("outreach"));
+    await onPage("outreach")(r, id);
+    const own = await ownRecord(w, r, seq, "outreach", "withdrawal");
+    await lowerPanelLift(r, own);
+    assert.deepEqual([await inForce(r), await waitingLifts(r)], [[old], [old]]);
+    const last = (await w.log()).at(-1)!.body;
+    assert.ok(last.kind === "suppression-lifted" && last.suppressionId === own);
+    const c = w.open(beforeOptOut);
+    assert.deepEqual((await reconcile(c, FOUNDER)).pendingLifts.sort(), [old, own].sort());
+    assert.deepEqual([await inForce(c), await waitingLifts(c)], [[old, own].sort(), [old, own].sort()]);
+    await confirmLiftAgain(c, own);
+    assert.deepEqual([await inForce(c), await waitingLifts(c)], [[old], [old]]);
+  });
+
+  repeated("an opt-out and the old lift at once: the new record is in force, whichever is first", async () => {
+    for (const [button, lift] of LIFTS) {
+      for (const liftFirst of [true, false]) {
+        const { w, r, id, old, seq } = await waitingFor(kind, onPage("outreach"));
+        await Promise.all(liftFirst ? [lift(r, old), byCase("outreach")(r, id)] : [byCase("outreach")(r, id), lift(r, old)]);
+        assert.deepEqual(eventKinds((await w.log()).slice(seq)), liftFirst ? ["suppression-lifted", "suppression-added"] : ["suppression-added", "suppression-lifted"]);
+        const left = await inForce(r);
+        assert.ok(left.length === 1 && left[0] !== old, `${button}, lift first: ${liftFirst}`);
+      }
+    }
+  });
+
+  repeated("ledger replay, twice, with the old opt-out in the copy and with neither: in force, once; a ledger from before the repeat does not hold it", async () => {
+    const { w, r, id, old, beforeOptOut, beforeLift, seq } = await waitingFor(kind, onPage("all"));
+    const earlier = await r.read((tx) => buildLedger(tx));
+    await byCase("all")(r, id);
+    const own = await ownRecord(w, r, seq, "all", "withdrawal");
+    await confirmLiftAgain(r, old);
+    const ledger = await r.read((tx) => buildLedger(tx));
+    for (const [copy, restored, waiting] of [[beforeLift, 1, [old]], [beforeOptOut, 2, []]] as const) {
+      const c = w.open(copy, false);
+      assert.deepEqual(await c.transaction((tx) => replayLedger(tx, FOUNDER, ledger)), { erased: 0, suppressionsRestored: restored, liftsToConfirm: waiting.length });
+      assert.deepEqual(await c.transaction((tx) => replayLedger(tx, FOUNDER, ledger)), { erased: 0, suppressionsRestored: 0, liftsToConfirm: 0 });
+      assert.deepEqual((await suppressionRows(c)).map((s) => s.id).sort(), [old, own].sort(), "nothing extra");
+      assert.deepEqual([await inForce(c), await waitingLifts(c)], [[...waiting, own].sort(), waiting]);
+      if (waiting.length) {
+        await confirmLiftAgain(c, old);
+      }
+      assert.deepEqual([await inForce(c), await blockedPurposes(c, (await suppressionRow(c, own)).emailKey)], [[own], BLOCKED_BY.all]);
+    }
+    // A limit, recorded and not approved: it must be entered again by hand.
+    const late = w.open(beforeLift, false);
+    await late.transaction((tx) => replayLedger(tx, FOUNDER, earlier));
+    assert.deepEqual(await inForce(late), [old]);
+  });
+
+  repeated("no new grant: a reviewer is refused on every route, and the scheduled worker on a case or a stage change; nothing changes", async () => {
+    const { w, r, id, old, seq } = await waitingFor(kind, onPage("outreach"));
+    const state = w.copy(r);
+    for (const [actor, act, capability] of [
+      [REVIEWER, onPage("outreach"), "manage-suppression"],
+      [REVIEWER, byCase("outreach"), "edit-relationships"],
+      [REVIEWER, byStage("withdrawn"), "edit-relationships"],
+      [SYSTEM, byCase("outreach"), "edit-relationships"],
+      [SYSTEM, byStage("suppressed"), "edit-relationships"],
+    ] as const) {
+      await assert.rejects(act(r, id, actor), (e) => e instanceof AccessDenied && e.capability === capability);
+    }
+    assert.deepEqual([w.copy(r), (await w.log()).length, await inForce(r)], [state, seq, [old]]);
+  });
+
+  repeated("unchanged: a person without an address gets no record; different scopes make two; an erasure without keeping lifts nothing", async () => {
+    const w = keptWorld(kind);
+    const noAddress = await w.store.transaction((tx) => {
+      const id = person(tx, 4);
+      const p = tx.require("prospects", id);
+      editProspect(tx, OPERATOR, id, p.version, { displayName: p.displayName, email: null, organizationName: null, region: null, priority: p.priority, nextAction: null, nextActionDue: null, ownerId: null });
+      return id;
+    });
+    await onPage("all")(w.store, noAddress);
+    assert.deepEqual([await suppressionRows(w.store), await w.log()], [[], []]);
+
+    const id = await samePerson(w.store);
+    await onPage("newsletter")(w.store, id);
+    await onPage("outreach")(w.store, id);
+    await byCase("all")(w.store, id);
+    const rows = await suppressionRows(w.store);
+    assert.deepEqual(rows.map((s) => s.scope).sort(), ["all", "newsletter", "outreach"]);
+    await eraseWithoutKeeping(w.store, id);
+    assert.deepEqual(await suppressionRows(w.store), rows);
+  });
+}
+
+test("repeated opt-out: every role's capabilities are unchanged", () => {
+  assert.deepEqual(Object.fromEntries([FOUNDER, OPERATOR, REVIEWER, SYSTEM].map((a) => [a.role, CAPABILITIES.filter((c) => can(a, c))])), {
+    founder: ["read", "edit-relationships", "edit-drafts", "approve", "dispatch", "manage-suppression", "delete-records", "export", "pause", "resume", "settings"],
+    operator: ["read", "edit-relationships", "edit-drafts", "dispatch", "manage-suppression", "export", "pause"],
+    reviewer: ["read", "approve", "pause"],
+    system: ["read", "dispatch", "manage-suppression"],
+  });
+});
+
+// Each call of withdraw adds a record, so a new caller (an automatic one
+// above all) needs its own decision.
+test("repeated opt-out: no new caller records an opt-out, and only withdraw and a kept erasure ask for a separate record", () => {
+  const files = ["src", "scripts"].flatMap((dir) => fs.readdirSync(dir, { recursive: true, encoding: "utf8" }).map((f) => path.join(dir, f).replaceAll("\\", "/")));
+  const sources = files.filter((f) => /\.(ts|tsx|mjs|cjs|js)$/.test(f) && !/\.test\.\w+$/.test(f)).map((f) => [f, fs.readFileSync(f, "utf8")] as const);
+  const uses = (pattern: RegExp) => Object.fromEntries(sources.map(([f, text]) => [f, text.match(pattern)?.length ?? 0] as const).filter(([, n]) => n > 0).sort());
+  assert.deepEqual(uses(/\bwithdraw\(/g), {
+    "src/app/flight-deck/actions.ts": 1,
+    "src/lib/flightDeck/cases.ts": 1,
+    "src/lib/flightDeck/prospects.ts": 2, // the function itself, and the stage change
+    "src/lib/flightDeck/seed.ts": 1, // synthetic fixtures
+  });
+  assert.deepEqual(uses(/\bapplySuppression\(/g), {
+    "src/lib/flightDeck/ledger.ts": 1,
+    "src/lib/flightDeck/permissions.ts": 1, // the function itself
+    "src/lib/flightDeck/prospects.ts": 2,
+    "src/lib/flightDeck/recovery.ts": 1,
+  });
+  assert.deepEqual(uses(/separateRecord: true/g), { "src/lib/flightDeck/prospects.ts": 2 });
+});
