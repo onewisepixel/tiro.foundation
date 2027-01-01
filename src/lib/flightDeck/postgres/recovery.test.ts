@@ -732,7 +732,7 @@ test("kept erasure: ledger replay, the old opt-out in force in the clone: the re
   const twice = await c.transaction((tx) => replayLedger(tx, FOUNDER, ledger));
   assert.deepEqual(once, { erased: 1, suppressionsRestored: 1, liftsToConfirm: 1 });
   assert.deepEqual(twice, { erased: 0, suppressionsRestored: 0, liftsToConfirm: 0 });
-  assert.deepEqual((await suppressionRows(c)).map((s) => s.id), [old, retained].sort());
+  assert.deepEqual((await suppressionRows(c)).map((s) => s.id).sort(), [old, retained].sort());
   assert.deepEqual([await inForce(c), await waitingLifts(c), await present(c, id)], [[old, retained].sort(), [old], false]);
   await confirmLiftAgain(c, old);
   assert.deepEqual(await inForce(c), [retained]);
