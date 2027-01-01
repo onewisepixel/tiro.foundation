@@ -1312,3 +1312,177 @@ The first three were run on all three stores.
 The four steps in decision 66 stand unchanged. Accepting this draft does not complete its step 2: **decision 67 must also be implemented, merged and running** in the environment that will hold real data. The founder must also be able to tell any two records apart before lifting, or a separate decision on the page comes first. Only then are a new real database and a new durable log created, and verified to be empty before first use. No older snapshot, ledger, log or other data is imported, and the application is not rolled back to code from before decisions 66 and 67. Older code would lose repeats again while it runs, and moving forward would not bring them back. No external system was inspected for this draft, and this entry authorizes none of these steps.
 
 Decisions 65 and 66 and every other finding stay as they are, except for point 7 of decision 66 as stated above. Gate G4 stays closed.
+
+## 2027-01-01 — Milestone 3.0 Phase 4: show which exact record each "Lift" button acts on, on Health, proposed
+
+**Verdict. Proposed; pending founder acceptance.** Steward Sean authorized preparing this draft on January 1, 2027, and nothing more. Nothing is implemented. **Three separate steps come first:** the founder accepts this draft at its exact head; its merge into `main` is authorized; the implementation is then authorized separately. The entry for decision 67 requires a separate decision on this page before real data is used, if two records still cannot be told apart. This is that decision.
+
+| # | Decision | Status | Rationale | Conditions and open questions |
+| --- | --- | --- | --- | --- |
+| 68 | **In "Suppressed recipients" on Health, show each record's existing exact id with its state, scope, basis and time, and make that id part of the accessible name of its "Lift (only if they asked)" button.** Only data the page already reads is used. The wording, scope and acceptance criteria follow this table. Implementation only on the branch `phase-4/suppression-row-identity`, under the exception for decision 68 in `scripts/test/flight-deck-boundary.exceptions.json` | **Proposed: pending founder acceptance** | Since decision 67, one person can have several records with the same scope and day. Their rows read the same, and so do their buttons, although each button already posts its own exact id. The reminder higher on the page shows the exact id, but no row below can be matched to it | Presentation only. Every control, its visible words, its posted id, its action and its authorization stay as they are. Does not change what a lift does, decisions 65 to 67, recovery or approval. Does not authorize real data, settings, staging, deployment or Gate G4. The implementation PR is separate, and its merge requires the founder's review of its exact head.<br><br>**For the founder to decide:** the five questions that follow this table |
+
+**For the founder to decide (decision 68)**
+
+1. **May all three roles see the exact id here?** *Recommended: yes.* All three already see these rows, and the reminder above already shows them exact ids. Only a founder gets a button, as today. The alternative is to show it to founders only.
+2. **Is it acceptable that the id stands beside the start of the keyed hash?** See "Privacy". *Recommended: yes.* The alternative is to remove the start of the hash from these rows. That discloses less, but takes away the only sign that two records share an address.
+3. **Should the button's accessible name include the id?** *Recommended: yes.* The alternative is to name only the row, as decision 65 did for the reminder. In a screen reader's list of buttons, every "Lift" would then still sound the same.
+4. **Should the page carry the short instruction below?** *Recommended: yes.* An exact id can look like proof. The alternative is the id alone, with the rule kept only in this document.
+5. **Must a person pass the screen-reader test before the implementation is merged?** *Recommended: yes.* The alternative is to merge first and require it before real data. Until it is done, nobody may say that this is accessible.
+
+**What the source establishes (read at `ae7bcb5`)**
+
+- **The target is already exact.** Each form in the panel posts the record's own id to `liftSuppressionAction`, which lifts that one record. The defect is only in what a person can see and hear.
+- **A row shows** the first 12 characters of the keyed hash, the scope, the basis and the day it took effect, and the day it was lifted, if it was. Two records made by decision 67 on one day differ in none of these.
+- **The id is the record's primary key:** `sup_` and 16 random characters. It is made once, never changes, and is restored by recovery and by ledger replay. It says nothing about a person.
+- **The page already holds it.** It reads every suppression whole, so no new read is needed. The rows are sorted by time. That order is not an identity.
+- **Who sees what.** A founder, an operator and a reviewer see the same rows. Only a founder (`settings`) gets the button, and the action checks this again.
+- **During a recovery lock** Health is not served, and the action is refused.
+- **One record can appear twice:** in the reminder and in this panel. The reminder uses element ids that start with `lift-`.
+
+**What was reproduced for this draft**
+
+On the unmodified code, in a throwaway copy outside the repository, on the local demo's file store with synthetic data and a headless browser. All 18 checks passed:
+
+1. One person opted out of outreach twice, by ordinary actions. The store held two records with different ids. **Their two rows were identical, character for character.**
+2. **All four Lift buttons had the same name and no description** in Chrome's accessibility tree. Tab reached each one, and nothing on the focused button told them apart.
+3. Each form held its own exact id. Lifting one by that id left the other in force, wrote one protective event, and permitted no contact.
+4. An operator and a reviewer saw the same rows without a button. A hand-made post of the form was refused for both.
+5. After an older copy was put back, Health led to Recovery and the form was refused, for a founder and an operator. After the founder verified, the reminder showed the exact id of the waiting lift, and the two rows below were still identical.
+
+The ids were also in the page source that the demo server sent to an operator and a reviewer, although nothing showed them. A production build was not checked for this.
+
+A separate static page, with invented ids and the markup proposed below, gave each button the name "Lift (only if they asked)" and then its exact id in Chrome, with no repeated element id. **This is not the implementation, and no screen reader was used.** It replaces no criterion below.
+
+**Proposed wording and form (decision 68)**
+
+*1. Above the rows, once,* after the existing sentence about keyed hashes, which stays. The same for every role:
+
+> Each row is one record. Its exact id says which record it is. It is not evidence that anyone asked to lift it.
+>
+> A founder lifts a record only with reliable, still-available evidence tied to that exact record, and a later request that covers its scope, with no later opt-out or instruction to keep protection in place. Assess each record separately, even if one request covers several. A hold also needs its reason resolved. Never choose a row by its order, its date or the start of its hash, and do not recover erased information. If anything is uncertain, leave the record in force. Lifting ends that record only. It does not authorize contact.
+
+*2. Each row,* in this order: the state line, the exact id, then the control.
+
+| Record | State line | Control |
+| --- | --- | --- |
+| In force | "{first 12}… · in force · scope {scope} · basis {basis} · took effect {time}" | As today: founders only |
+| Lifted | "{first 12}… · lifted {time} · scope {scope} · basis {basis} · took effect {time}" | None, as today |
+
+- **The id is shown whole,** in the existing `fd-hash` style, and never shortened. Times use the page's existing `when` format, to the minute. Scope and basis are the stored codes. The reminder uses the same forms, so the two can be compared.
+- **The button's visible words do not change.** Its accessible name is those words followed by the visible id: "Lift (only if they asked) {id}". It is built with `aria-labelledby` from the button itself and the id on the page, so that what is heard and what is seen cannot differ.
+- Each row is a `role="group"` named by its state line, as in the reminder.
+- New element ids start with `suppression-`, so that they cannot clash with `lift-` when one record appears in both places.
+- No row number is added. A number changes when a record is added; the id does not.
+- No badge, tone, glyph, stylesheet, link, copy button or confirmation step is added.
+
+**Identity is not evidence (decision 68)**
+
+This adds no rule. It restates decision 67, points 7 and 8, for a page that now names the record.
+
+1. The id answers "which record?". It never answers "may it be lifted?".
+2. The evidence must be tied to that exact record. For a person's own opt-out, the request must be later than the record and cover its scope. It never overrides a later opt-out, and it does not by itself end a hold.
+3. **One request may support lifting several records,** but only if it is later than all of them and covers the scope of each. Each exact id is assessed and lifted on its own. That one record qualifies says nothing about the next.
+4. **A request made between two opt-outs supports lifting neither.** It is earlier than the latest one.
+5. A hold needs its reason resolved, **and** a later request or other evidence that fits that exact id and scope.
+6. A record is never chosen by its place in the list, its date, its scope or the start of its hash. If the exact record is uncertain, it stays in force.
+7. A correct lift ends one record. Any other still applies, and so does every other check. It is not permission to contact anyone.
+
+The software checks none of this, as today.
+
+**Privacy (decision 68)**
+
+- No new data is read or stored. The panel shows no name, address, full keyed hash or recorder. The Retention queue beside it already shows names of people who opted out, as today.
+- **Two things become visible in this panel:** the exact id, and the time to the minute instead of the day.
+- **The id makes existing information easier to join.** The same id now stands beside the start of the keyed hash here and in the reminder, where decision 65 left the hash out. Activity already shows every role the last six characters of a suppression's id, with the time and who recorded it. Someone in the console could follow that to the nearby entry for a relationship. They could already try this by time. The id makes it reliable.
+- If the founder does not accept this, question 2 or question 1 should be answered differently, or decision 68 should not be implemented in this form.
+
+**Alternatives considered**
+
+| Alternative | Result |
+| --- | --- |
+| Leave the panel as it is | Nobody can tell the records apart, so neither may be lifted, and decision 67 blocks real data |
+| Show the id, but leave the button's name alone | Helps a person who sees the row. In a list of buttons, all still sound the same |
+| Show only part of the id | Two records could match, and the text would differ from the reminder |
+| Number the rows, or show seconds | A number changes, and two records can share a time. Neither is an identity |
+| Show the name or the recorder | Deferred by decision 65, for reasons that still hold |
+| Ask for confirmation before a lift | May be useful, but changes behaviour. It needs its own decision |
+
+**Scope (decision 68): exactly one implementation file**
+
+| File | Boundary | Change |
+| --- | --- | --- |
+| `src/app/flight-deck/health/page.tsx` | Mixed; exception `structural` | The contents of the "Suppressed recipients" section, as above |
+
+**The implementation must not modify:**
+- the block that lists waiting lifts (decision 65), or any other section of Health;
+- the store reads, their order, or anything else the page reads; the section's title, its count or the order of the rows;
+- which controls appear, for whom, their action, hidden fields or visible words;
+- `liftSuppressionAction`, `confirmLiftAction`, `permissions.ts`, `prospects.ts`, recovery, replay, the ledger, roles, approvals or any check;
+- `messages.ts`, shared components, any stylesheet, any other page or the public site;
+- E2E, the census and its committed baseline, the rehearsal, the boundary checker or any test;
+- `docs/flight-deck/manual-tests.md`, workflows, dependencies, committed evidence, deployment, staging, data or settings.
+
+**Acceptance criteria for the implementation PR**
+
+*The deciding scenario, with synthetic data.* Two records, X and Y, are in force, with the same start of hash, scope, basis and day. The tester gets a card: "There is reliable evidence for exact id X. There is none for Y." **The card is a given.** The scenario tests whether the right record can be found, not whether evidence is enough.
+- Before pressing anything, the tester says which button belongs to X and which to Y: once by sight, once with the keyboard only, and once with a real screen reader (see "The screen-reader test").
+- The tester lifts X. X is lifted and Y is still in force. There is one new protective event, and it names X.
+- Outreach to that person is still blocked, and no permission is added or restored.
+- With a card that names neither record, the tester lifts nothing.
+
+*Rendered pages in the local demo, before and after, on one disposable store:*
+- Rows with the same scope and with different scopes, on the same day, in the same minute and on different days; in force and lifted; each basis (`bounce` and `complaint` only by editing the disposable store, because no action creates them).
+- Each row's id, state, scope, basis and times equal the stored record with that id. The id beside each button equals the id that its form posts.
+- The rows, their order, the forms, the hidden fields and the buttons' visible words are the same before and after.
+- An operator and a reviewer see the same rows and no button. A hand-made post by either is refused, and nothing changes.
+- During a recovery lock, Health leads to Recovery and the action is refused, for a founder and an operator.
+- With a waiting lift for X, the reminder's HTML is byte-identical before and after. The ids in both places match, and no element id is repeated.
+- No name, address, recorder or full keyed hash is in the panel.
+- The reviewers look at images in both themes, at 1440 and 390 px. Outside the panel, nothing differs.
+
+*Names, structure and keyboard, in the browser:*
+- The computed name of each Lift button is its visible words, then its exact id. All are different. Each row is a named group.
+- Tab reaches each Lift button once, in the order of the rows, with visible focus. Enter and Space each lift only that record.
+- axe reports no new violation. At 320 px and at 400% zoom nothing overflows, and the whole id can be read.
+
+**These are automated checks. They are not a screen-reader result.**
+
+**The screen-reader test (not performed).** It needs a person, at the exact head, with synthetic data and the deciding scenario. It uses at least one desktop screen reader, preferably with someone who uses one every day. A phone is also needed before real data, as in `docs/flight-deck/manual-tests.md` §2. Without help, the tester should be able to:
+- find the button for X by moving through the rows, and again from the screen reader's own list of buttons;
+- check the id one character at a time. It is random and mixes upper and lower case, which a screen reader may not say by itself. **Whether two ids can be told apart by ear in practice is the main open question;**
+- say what state and scope the record has, that the id is not evidence, and that a lift does not permit contact;
+- after lifting X, find that X is lifted and Y is not.
+
+Record who tested, the date, the device, the versions, what was announced and where the tester got stuck. If the tester cannot tell X from Y, the criterion fails and the form is reconsidered. **This is separate from manual task 6,** which covers the recovery result and the reminder. Neither stands in for the other, and neither has been performed.
+
+*Unchanged behaviour, and verification at the exact head SHA:*
+- All existing unit and PostgreSQL tests pass, unedited.
+- E2E passes on both stores with the same 83 checks, and the rehearsal's 46 checks pass with the same names, with `REHEARSAL_OUT` outside the repository.
+- **The census changes in exactly one place, on both stores.** It records accessible names. For a founder on Health, the Lift button's label changes from "Lift (only if they asked)" to "Lift (only if they asked) <sup#1>". Any other difference from the base, taken on the same machine, fails. The committed baseline is not edited, so later comparisons with it will show this one known difference.
+- The scope diff shows the one file and no others. Boundary enforcement passes, and the boundary and census self-tests pass (132 of 132).
+- The required checks pass on Linux. Any Windows unit-test failure, or a test that fails by chance, is explained against the base and not edited. Lint reports no new warning.
+- No image, script or results file is committed.
+
+**The exception.** It names the one branch and the one structural file, with no protected path and no wildcard, and leaves the existing exceptions unchanged. The checker reads exceptions from the merge base, so it has no effect until it is on `main`. For a file in `structural`, the checker suppresses **every** finding, including a changed permission check, data read or action anywhere in Health.
+
+**Independent scope checklist.** The reviewers therefore compare `health/page.tsx` with its merge base themselves, and confirm each point:
+1. No import and no read is added, removed or changed.
+2. Everything outside the contents of the "Suppressed recipients" section is byte-identical, including the reminder.
+3. From each record, only `id`, the first 12 characters of `emailKey`, `scope`, `basis`, `effectiveAt` and `liftedAt` are used.
+4. The form is unchanged: `!s.liftedAt && can(actor, "settings")`, `liftSuppressionAction`, `returnTo`, `id` and "Lift (only if they asked)". On the button, only `id` and `aria-labelledby` are new.
+5. The accessible name points to the same element that shows the id.
+6. No row is matched, merged, hidden, marked or reordered because it resembles another.
+7. The texts are exactly those above, for every role.
+
+**Known limits, left unchanged**
+- **Showing the id does not make a lift right.** A founder can still lift the wrong record, or lift without evidence. One press lifts it, with no confirmation step and no undo.
+- **Nothing ties the person's request to an id.** The notice after an opt-out does not show the id of the new record. The founder must link the two from reliable evidence. If that is not possible, the record stays in force.
+- The notice after a lift says only that the change was saved. The row then shows that exact id as lifted.
+- The button says "only if they asked" on a hold as well, where a request is not enough. Only the instruction above the rows says so.
+- A lift from this panel still leaves a waiting reminder open, as decision 65 records.
+- Lifted rows stay in the list, and nothing limits its length. A long list takes longer to hear.
+- The relationship page still does not tell several records apart. It has no lift button.
+
+**Precondition for real data and Gate G4.** The steps in decisions 66 and 67 stand unchanged. Accepting this draft does not meet decision 67's condition that the founder can tell any two records apart. That needs this change implemented, merged and running in the environment that will hold real data, **and** the screen-reader test passed. This entry authorizes none of these steps.
+
+Decisions 65, 66 and 67, manual task 6 and every other finding stay as they are. Gate G4 stays closed.

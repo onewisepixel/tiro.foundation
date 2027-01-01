@@ -93,6 +93,14 @@
         "src/lib/flightDeck/protective.test.ts",
         "src/lib/flightDeck/postgres/recovery.test.ts"
       ]
+    },
+    {
+      "branch": "phase-4/suppression-row-identity",
+      "decision": 68,
+      "reason": "On Health, in Suppressed recipients only: show each record's existing exact id with its state, scope, basis and time, add a short instruction, and include that id in the accessible name of its Lift button; from data the page already reads, with no name, recorder or full keyed hash; text, grouping and accessible names only, preserving the decision 65 reminder, all controls, their visible words, posted ids, conditions that show them, actions, checks and authorization behavior",
+      "structural": [
+        "src/app/flight-deck/health/page.tsx"
+      ]
     }
   ]
 }
