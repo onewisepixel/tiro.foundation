@@ -325,18 +325,36 @@ export default async function HealthPage({ searchParams }: { searchParams: Promi
       <div className="grid gap-x-10 lg:grid-cols-2">
         <Section title={`Suppressed recipients (${d.suppressions.filter((s) => !s.liftedAt).length} active)`}>
           <p className="mb-2 text-xs text-[var(--tiro-text-muted)]">Stored as keyed hashes, not addresses. Checked at dispatch time and they override any approval.</p>
+          <p className="mb-3 text-xs leading-relaxed text-[var(--tiro-text-muted)]">
+            Each row is one record. Its exact id says which record it is. It is not evidence that anyone asked to lift it.
+          </p>
+          <p className="mb-3 text-xs leading-relaxed text-[var(--tiro-text-muted)]">
+            A founder lifts a record only with reliable, still-available evidence tied to that exact record, and a later request that covers its scope, with no later
+            opt-out or instruction to keep protection in place. Assess each record separately, even if one request covers several. A hold also needs its reason resolved.
+            Never choose a row by its order, its date or the start of its hash, and do not recover erased information. If anything is uncertain, leave the record in
+            force. Lifting ends that record only. It does not authorize contact.
+          </p>
           {d.suppressions.length === 0 ? <Empty>None.</Empty> : null}
           {d.suppressions.map((s) => (
-            <div key={s.id} className="fd-row flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span>
-                <span className="fd-hash">{s.emailKey.slice(0, 12)}…</span> · {s.scope} · {s.basis} · {day(s.effectiveAt)}
-                {s.liftedAt ? ` · lifted ${day(s.liftedAt)}` : ""}
-              </span>
+            <div key={s.id} role="group" aria-labelledby={`suppression-${s.id}`} className="fd-row flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <p id={`suppression-${s.id}`} className="mb-1">
+                  <span className="fd-hash">{s.emailKey.slice(0, 12)}…</span>
+                  {` · ${s.liftedAt ? `lifted ${when(s.liftedAt)}` : "in force"} · scope ${s.scope} · basis ${s.basis} · took effect ${when(s.effectiveAt)}`}
+                </p>
+                <p>
+                  <span id={`suppression-id-${s.id}`} className="fd-hash">
+                    {s.id}
+                  </span>
+                </p>
+              </div>
               {!s.liftedAt && can(actor, "settings") ? (
                 <form action={liftSuppressionAction}>
                   <Return to={here} />
                   <input type="hidden" name="id" value={s.id} />
-                  <button className="fd-button">Lift (only if they asked)</button>
+                  <button id={`suppression-lift-${s.id}`} aria-labelledby={`suppression-lift-${s.id} suppression-id-${s.id}`} className="fd-button">
+                    Lift (only if they asked)
+                  </button>
                 </form>
               ) : null}
             </div>
